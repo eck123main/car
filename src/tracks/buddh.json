@@ -22,5 +22,5 @@
     [101.2, -1.4], [101.9, -6.5], [99.5, -17.9]
   ],
   "drsZones": [{"detect":272,"start":372,"end":864},{"detect":2242,"start":2342,"end":52}],
-  "scenery": {"land":"dunes"}
+  "scenery": {"land":"dunes","landmarks":[{"type":"turbines","from":0.55,"to":0.85,"side":"left","gap":220,"size":60}]}
 }

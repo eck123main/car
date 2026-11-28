@@ -88,7 +88,13 @@ export type LandmarkType =
   /** A swimming pool on a deck over the water at `at`, `gap` m past the wall. */
   | 'pool'
   /** Palm trees in a row from `from` to `to`, `gap` m past the wall. */
-  | 'palms';
+  | 'palms'
+  /** Houses with pitched roofs round a church at `at`, `gap` m out, `size` = radius. */
+  | 'village'
+  /** Wind turbines from `from` to `to`, `gap` m out, `size` = hub height. */
+  | 'turbines'
+  /** A castle on a hill at `at` (the Nürburg), `size` = across. */
+  | 'castle';
 
 export interface Landmark {
   type: LandmarkType;

@@ -4,7 +4,8 @@ import type { Compass, Landmark, SceneryDef } from '../track/types';
 import type { Terrain } from './terrain';
 import { at, QuadBuilder } from './trackMesh';
 import { sphereShowMaterial } from './sphereShow';
-import { Riviera } from './riviera';
+import { Riviera, type RivieraKit } from './riviera';
+import { Countryside } from './countryside';
 
 /**
  * What makes each real circuit recognisable in 3D, from the `scenery` block of its track file:
@@ -164,6 +165,8 @@ export class Landmarks {
   private readonly disposables: { dispose(): void }[] = [];
   /** Street-circuit landmarks (Monaco): facades, casino, rock, pool, palms. */
   private readonly riviera: Riviera;
+  /** Country landmarks: villages, wind turbines, castles. */
+  private readonly country: Countryside;
   /** Animated LED screens (the Sphere). */
   private readonly shows: THREE.ShaderMaterial[] = [];
 
@@ -177,7 +180,7 @@ export class Landmarks {
     this.n = this.ss.length;
     this.rnd = rng(track.length * 7 + 3);
     const def = track.scenery;
-    this.riviera = new Riviera({
+    const kit: RivieraKit = {
       ss: this.ss,
       solid: this.solid,
       rnd: this.rnd,
@@ -195,12 +198,15 @@ export class Landmarks {
         this.disposables.push(...d);
       },
       pitSide: (s, side) => track.onPitSide(s, side) || (s.pit && (track.pit?.side ?? 0) === side) || s.pitWall,
-    });
+    };
+    this.riviera = new Riviera(kit);
+    this.country = new Countryside(kit);
     for (const sea of water.seas) this.addSea(sea);
     // Landmarks first, so the boats keep out of what's built over the water (a pool).
     for (const l of def?.landmarks ?? []) this.add(l);
     for (const band of water.bands) this.addWater(band);
     this.riviera.build();
+    this.country.build();
     if (def?.city) this.addCity();
     if (def?.mountain) this.addMountain(def.mountain);
     if (this.ss.some((s) => s.deck)) this.addBridgePillars();
@@ -230,6 +236,7 @@ export class Landmarks {
   /** Move the animations on (seconds since the view opened). */
   update(time: number): void {
     for (const m of this.shows) m.uniforms.time.value = time;
+    this.country.update(time);
   }
 
   private mesh(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh {
@@ -250,7 +257,8 @@ export class Landmarks {
   /** Sample indices from lap share `from` to `to` (wrapping past the line). */
   private range(from: number, to: number, step = 1): number[] {
     const a = this.index(from);
-    const len = (((this.index(to) - a) % this.n) + this.n) % this.n;
+    // 0 to 1 is the whole lap, not nothing.
+    const len = to - from >= 1 ? this.n - 1 : (((this.index(to) - a) % this.n) + this.n) % this.n;
     const out: number[] = [];
     for (let k = 0; k <= len; k += step) out.push((a + k) % this.n);
     return out;
@@ -315,6 +323,12 @@ export class Landmarks {
         return this.riviera.addRock(l.at ?? 0, side, l.gap ?? 200, l.size ?? 70);
       case 'pool':
         return this.riviera.addPool(l.at ?? 0, side, l.gap ?? 7);
+      case 'village':
+        return this.country.addVillage(l.at ?? 0, side, l.gap ?? 60, l.size ?? 50);
+      case 'turbines':
+        return this.country.addTurbines(l.from ?? 0, l.to ?? 0, side, l.gap ?? 150, l.size ?? 60);
+      case 'castle':
+        return this.country.addCastle(l.at ?? 0, side, l.gap ?? 80, l.size ?? 50);
       case 'palms':
         return this.riviera.addPalms(l.from ?? 0, l.to ?? 0, side, l.gap ?? 2.5);
       // 'water' is drawn from waterOf; 'crossover' is in the track's heights; 'stadium' is built with the other stands (Scenery3d).
