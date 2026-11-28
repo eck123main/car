@@ -469,7 +469,7 @@ export class Riviera {
 }
 
 /** Eight drooping fronds round the top of a 9 m trunk. */
-function palmCrown(): THREE.BufferGeometry {
+export function palmCrown(): THREE.BufferGeometry {
   const pos: number[] = [];
   const top = 9;
   const n = 9;

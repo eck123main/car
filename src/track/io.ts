@@ -63,6 +63,7 @@ function parseScenery(data: unknown): SceneryDef | null {
     mountain: pick(d.mountain, COMPASS),
     sea: pick(d.sea, COMPASS),
     city: d.city === true || undefined,
+    flora: pick(d.flora, ['temperate', 'alpine', 'boreal', 'pine', 'dunes', 'mediterranean', 'desert', 'semiarid', 'eucalyptus', 'tropical', 'eastasia'] as const),
   };
   if (Array.isArray(d.landmarks)) {
     out.landmarks = [];

@@ -45,8 +45,12 @@ export interface SceneryDef {
   sea?: Compass;
   /** Tall city buildings round the circuit. */
   city?: boolean;
+  /** What trees grow there (the region's mix); default from `land`. */
+  flora?: Flora;
   landmarks?: Landmark[];
 }
+
+export type Flora = 'temperate' | 'alpine' | 'boreal' | 'pine' | 'dunes' | 'mediterranean' | 'desert' | 'semiarid' | 'eucalyptus' | 'tropical' | 'eastasia';
 
 export type LandmarkType =
   /** Roof over the track from `from` to `to` (Monaco). */

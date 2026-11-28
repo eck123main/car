@@ -1,3 +1,5 @@
+import { TRACKS } from '../tracks';
+import { loadTreeMap } from '../track/treeMap';
 import { carFor, shownCarModel } from '../cosmetics/cars';
 import { drivenCar } from '../net/wallet';
 import { CAR_CLASSES, type CarClassId } from '../sim/carClass';
@@ -516,10 +518,11 @@ export class GameScreen {
     if (this.loading3d) return;
     this.loading3d = true;
     import('../render3d/view3d')
-      .then(({ View3D, CAM3D_ORDER }) => {
+      .then(async ({ View3D, CAM3D_ORDER, loadTreeMap }) => {
+        const trees = await loadTreeMap(track.name, TRACKS);
         this.loading3d = false;
         if (!this.running || !this.want3d || !this.driver.firstPerson) return;
-        const view = new View3D(track);
+        const view = new View3D(track, trees);
         const cam = savedCam3d();
         const found = CAM3D_ORDER.find((c) => c === cam);
         if (found) view.mode = found;
@@ -1071,6 +1074,13 @@ export class GameScreen {
       const graphics = new TrackGraphics(world.track, { scenery: true });
       this.gfx = { track: world.track, graphics, tiles: new TileCache((c, view) => graphics.draw(c, view)), minimap: new Minimap(world.track), props: new TrackProps(world.track) };
       this.snapped = false;
+      // The real woods round the circuit (a small file per track): redraw the tiles with them once loaded.
+      const gfx = this.gfx;
+      void loadTreeMap(world.track.name, TRACKS).then((map) => {
+        if (!map || this.gfx !== gfx) return;
+        graphics.useTreeMap(map);
+        gfx.tiles = new TileCache((c, view) => graphics.draw(c, view));
+      });
     }
     if (this.replay) {
       this.renderReplay(world, dt);

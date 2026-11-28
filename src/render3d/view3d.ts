@@ -31,6 +31,8 @@ import { Clouds3d, Marbles3d, sunsetShare } from './trackLife3d';
 import { Flyover3d, GridCrew3d } from './raceDay3d';
 import type { Shot } from './tvCamera';
 import { buildTrackMeshes, noiseTexture } from './trackMesh';
+import type { TreeMap } from '../track/treeMap';
+export { loadTreeMap } from '../track/treeMap';
 import type { SceneryDef } from '../track/types';
 
 /**
@@ -383,7 +385,8 @@ export class View3D {
   private readonly skyMat: THREE.MeshBasicMaterial;
   private readonly groundMat: THREE.MeshLambertMaterial;
 
-  constructor(track: Track) {
+  /** `trees`: where the real woods are (`loadTreeMap`), if the track has a map. */
+  constructor(track: Track, trees: TreeMap | null = null) {
     void loadCustomBodies();
     this.canvas = document.createElement('canvas');
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
@@ -439,6 +442,7 @@ export class View3D {
       groundAt: (x, y) => terrain.heightAt(x, y),
       base: terrain.base,
       night: look.night,
+      treeMap: trees,
     }));
     this.marshals = new Marshals3d(track, {
       blocked: (x, y, margin) => landmarks.blocked(x, y, margin),

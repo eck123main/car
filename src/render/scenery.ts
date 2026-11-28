@@ -1,5 +1,6 @@
 import type { Track, TrackSample } from '../track/track';
 import type { ViewBounds } from './camera';
+import type { TreeMap } from '../track/treeMap';
 
 /**
  * Static scenery around a track: grandstands with a crowd along the main straight and at the
@@ -88,7 +89,11 @@ export class Scenery {
   /** Points covered by buildings and stands, which trees keep clear of. */
   private readonly occupied: [number, number][] = [];
 
-  constructor(readonly track: Track) {
+  /** `trees`: where the real woods are (OpenStreetMap); without one, clumps from noise. */
+  constructor(
+    readonly track: Track,
+    private readonly trees: TreeMap | null = null,
+  ) {
     this.clear = new Clearance(track);
     this.seed = hashString(track.name);
     // Buildings first: patches and trees keep out of their way.
@@ -174,6 +179,7 @@ export class Scenery {
 
   /** Clumps of trees: dense in some places, none in others. */
   private addTrees(): void {
+    if (this.trees) return this.addMappedTrees(this.trees);
     const b = this.clear.bounds;
     for (let x = b.minX; x < b.maxX; x += TREE_STEP) {
       for (let y = b.minY; y < b.maxY; y += TREE_STEP) {
@@ -191,6 +197,28 @@ export class Scenery {
         circle(l.treeLight, px - r * 0.3, py - r * 0.3, r * 0.45);
       }
     }
+  }
+
+  /** Trees where the map has them: woods as a closed canopy, parks and orchards sparse, scrub small, mapped single trees. */
+  private addMappedTrees(map: TreeMap): void {
+    const tree = (px: number, py: number, r: number) => {
+      if (!this.clear.near(px, py) || this.clear.distance(px, py, TREE_CLEARANCE + r) < TREE_CLEARANCE + r) return;
+      if (this.occupied.some(([ox, oy]) => Math.abs(ox - px) < r + 6 && Math.abs(oy - py) < r + 6)) return;
+      const l = this.at(px, py, r + 2);
+      circle(l.treeShadow, px + 0.9, py + 0.9, r);
+      circle(l.trees, px, py, r);
+      circle(l.treeLight, px - r * 0.3, py - r * 0.3, r * 0.45);
+    };
+    for (const c of map.cells()) {
+      const k = this.rand(c.x, c.y, 5);
+      const jx = (this.rand(c.x, c.y, 6) - 0.5) * map.cell, jy = (this.rand(c.x, c.y, 7) - 0.5) * map.cell;
+      const r = this.rand(c.x, c.y, 8);
+      if (c.cover === 'park') { if (k < 0.12) tree(c.x + jx, c.y + jy, 2.8 + r * 1.6); }
+      else if (c.cover === 'scrub') { if (k < 0.4) tree(c.x + jx, c.y + jy, 1.4 + r * 0.8); }
+      else if (c.cover === 'orchard') { if (k < 0.8) tree(c.x, c.y, 2 + r * 0.5); }
+      else if (k < 0.85) tree(c.x + jx * 0.6, c.y + jy * 0.6, 3.4 + r * 1.8);
+    }
+    for (const [x, y] of map.trees) tree(x, y, 2.6 + this.rand(x, y, 8) * 1.2);
   }
 
   /** Garages behind the pit lane, the length of the pit wall. */

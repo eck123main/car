@@ -244,6 +244,12 @@ export function showWelcome(a: WelcomeActions): void {
           el('div', { class: 'tiles' }, ...buttons),
           el('details', {}, el('summary', {}, 'Settings'), settingsPanel()),
           el('details', {}, el('summary', {}, 'Controls'), controlsHelp()),
+          el(
+            'details',
+            {},
+            el('summary', {}, 'Credits'),
+            el('p', { class: 'hint' }, 'Circuit shapes: bacinger/f1-circuits (MIT) and OpenStreetMap. Trees, woods and heights: © OpenStreetMap contributors (ODbL), SRTM and USGS. Car models: see models/CREDITS.md.'),
+          ),
         ),
       ),
     ),

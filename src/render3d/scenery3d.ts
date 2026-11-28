@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type { Track, TrackSample } from '../track/track';
 import { at, QuadBuilder } from './trackMesh';
 import { Trackside3d } from './trackside3d';
+import { pickKind, treeMeshes, type TreeKind, type TreeSpot } from './trees3d';
+import type { TreeMap } from '../track/treeMap';
+import type { Flora, SceneryDef } from '../track/types';
 
 /**
  * Static 3D scenery, built once per track: trees (instanced, so thousands of them are a
@@ -48,7 +51,22 @@ export interface SceneryOptions {
   base?: number;
   /** Night race: lit hoardings, windows and screens. */
   night?: boolean;
+  /** Where the real woods, parks and trees are (OpenStreetMap), if the track has a map. */
+  treeMap?: TreeMap | null;
 }
+
+/** The region's trees: the track's `flora`, or a guess from its land. */
+export function floraOf(def: SceneryDef | null | undefined): Flora {
+  if (def?.flora) return def.flora;
+  if (def?.land === 'desert') return 'desert';
+  if (def?.land === 'dunes') return 'semiarid';
+  return 'temperate';
+}
+
+/** Most trees planted from a tree map (instanced, but each is still ~30 triangles). */
+const MAP_TREES = 5500;
+/** Within this far past the wall, mapped woods are planted thickly; further out, thinned to the budget. */
+const NEAR_WOOD = 140;
 
 const LAMP_ON = '#ff1a1a';
 const LAMP_OFF = '#2a0808';
@@ -64,6 +82,7 @@ export class Scenery3d {
   /** Samples with a grandstand behind the wall (they get a catch fence). */
   private readonly standSamples: { i: number; side: 1 | -1 }[] = [];
   private trackside: Trackside3d | null = null;
+  private readonly treeDisposables: { dispose(): void }[] = [];
 
   constructor(
     private readonly track: Track,
@@ -273,51 +292,66 @@ export class Scenery3d {
   dispose(): void {
     for (const m of this.lamps) m.dispose();
     this.trackside?.dispose();
+    for (const d of this.treeDisposables) d.dispose();
   }
 
   private addTrees(): void {
-    const spots: { x: number; y: number; s: number; tone: number }[] = [];
+    const flora = floraOf(this.track.scenery);
+    const map = this.opts.treeMap;
+    const spots: TreeSpot[] = [];
+    const plant = (x: number, y: number, kind: TreeKind, size = 0.75 + this.rnd() * 0.6) => {
+      if (!this.clear(x, y, kind === 'scrub' ? 4 : 7)) return;
+      spots.push({ x, y, z: (this.opts.groundAt?.(x, y) ?? 0) - 0.2, kind, s: size, tone: this.rnd() });
+    };
+    if (map) this.plantFromMap(map, flora, plant);
+    // Trees round the lap that no map shows (hedgerows, gardens): many without a map, a few with one.
+    const desert = flora === 'desert';
     const step = Math.round(TREE_STEP / 2);
     for (let i = 0; i < this.ss.length; i += step) {
       const t = this.ss[i];
       for (const side of [1, -1] as const) {
-        // Fewer trees in the desert, more in a forest.
-        const count = Math.floor((1 + this.rnd() * 3) * this.opts.trees);
+        const count = map ? (this.rnd() < (desert ? 0.02 : 0.12) ? 1 : 0) : Math.floor((1 + this.rnd() * 3) * this.opts.trees);
         for (let k = 0; k < count; k++) {
           // Denser near the track.
           const out = this.wall(t, side) + 9 + Math.pow(this.rnd(), 1.6) * TREE_REACH;
-          const along = (this.rnd() - 0.5) * TREE_STEP;
-          const p = at(t, side * out, 0, along);
-          if (!this.clear(p[0], p[2], 7)) continue;
-          spots.push({ x: p[0], y: p[2], s: 0.7 + this.rnd() * 0.7, tone: this.rnd() });
+          const p = at(t, side * out, 0, (this.rnd() - 0.5) * TREE_STEP);
+          plant(p[0], p[2], pickKind(flora, this.rnd));
         }
       }
     }
-    if (spots.length === 0) return;
-    const pines = spots.filter((_, k) => k % 3 !== 0);
-    const rounds = spots.filter((_, k) => k % 3 === 0);
-    const trunk = new THREE.CylinderGeometry(0.25, 0.35, 3, 5);
-    trunk.translate(0, 1.5, 0);
-    const pine = new THREE.ConeGeometry(2.6, 8, 6);
-    pine.translate(0, 6.5, 0);
-    const round = new THREE.IcosahedronGeometry(3.2, 0);
-    round.translate(0, 5.5, 0);
-    const mat = new THREE.MeshLambertMaterial({ flatShading: true });
-    const m = new THREE.Matrix4();
-    const c = new THREE.Color();
-    const place = (geo: THREE.BufferGeometry, list: typeof spots, color: (tone: number) => THREE.Color) => {
-      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-      list.forEach((p, k) => {
-        m.makeScale(p.s, p.s * (0.85 + p.tone * 0.3), p.s).setPosition(p.x, (this.opts.groundAt?.(p.x, p.y) ?? 0) - 0.2, p.y);
-        mesh.setMatrixAt(k, m);
-        mesh.setColorAt(k, color(p.tone));
-      });
-      mesh.computeBoundingSphere();
-      this.group.add(mesh);
+    const { meshes, disposables } = treeMeshes(spots);
+    for (const m of meshes) this.group.add(m);
+    this.treeDisposables.push(...disposables);
+  }
+
+  /** Real woods planted thickly near the track and thinner further out, parks and orchards sparser, mapped trees where they stand. */
+  private plantFromMap(map: TreeMap, flora: Flora, plant: (x: number, y: number, kind: TreeKind, size?: number) => void): void {
+    const near: { x: number; y: number; cover: string }[] = [];
+    const far: { x: number; y: number; cover: string }[] = [];
+    for (const c of map.cells()) {
+      const hit = this.track.query(c.x, c.y);
+      const past = hit ? Math.abs(hit.d) - (hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL) : Infinity;
+      if (past < 3) continue;
+      (past < NEAR_WOOD ? near : far).push(c);
+    }
+    const weight = (cover: string) => (cover === 'park' ? 0.12 : cover === 'scrub' ? 0.35 : cover === 'orchard' ? 0.7 : 0.85);
+    const nearCount = near.reduce((n, c) => n + weight(c.cover), 0);
+    const farCount = far.reduce((n, c) => n + weight(c.cover), 0);
+    const thin = Math.max(0, Math.min(0.55, (MAP_TREES - nearCount - map.trees.length) / Math.max(1, farCount)));
+    const cell = map.cell;
+    const one = (c: { x: number; y: number; cover: string }, keep: number) => {
+      if (this.rnd() > weight(c.cover) * keep) return;
+      // Somewhere in the cell (orchards in their rows: the cell centre).
+      const j = c.cover === 'orchard' ? 0 : 0.8;
+      const x = c.x + (this.rnd() - 0.5) * cell * j, y = c.y + (this.rnd() - 0.5) * cell * j;
+      if (c.cover === 'scrub') plant(x, y, 'scrub');
+      else if (c.cover === 'orchard') plant(x, y, flora === 'mediterranean' ? 'olive' : flora === 'tropical' || flora === 'desert' ? 'palm' : 'oak', flora === 'tropical' || flora === 'desert' ? 0.7 + this.rnd() * 0.2 : 0.55 + this.rnd() * 0.2);
+      else if (c.cover === 'park') plant(x, y, pickKind(flora, this.rnd, 'broad'));
+      else plant(x, y, pickKind(flora, this.rnd, c.cover === 'needle' ? 'needle' : c.cover === 'broad' ? 'broad' : null));
     };
-    place(pine, pines, (t) => c.setHSL(0.3 + t * 0.06, 0.45, 0.2 + t * 0.08));
-    place(round, rounds, (t) => c.setHSL(0.22 + t * 0.08, 0.45, 0.26 + t * 0.1));
-    place(trunk, spots, () => c.set('#5a4030'));
+    for (const c of near) one(c, 1);
+    for (const c of far) one(c, thin);
+    for (const [x, y] of map.trees) plant(x, y, pickKind(flora, this.rnd, 'broad'));
   }
 
   /** Low hills on the horizon, out past the fog (so not fogged away). */

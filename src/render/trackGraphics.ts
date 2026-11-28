@@ -1,3 +1,4 @@
+import type { TreeMap } from '../track/treeMap';
 import { findBrakeBoards, type BrakeBoard } from './trackProps';
 import { KERB_WIDTH, PIT_LANE_INNER, PIT_LANE_WIDTH, PIT_WALL_OFFSET, type Track, type TrackSample } from '../track/track';
 import type { ViewBounds } from './camera';
@@ -74,9 +75,14 @@ export class TrackGraphics {
   private readonly drsStart = new Path2D();
   private readonly drsLabels: { x: number; y: number; angle: number }[] = [];
   /** Grandstands, trees and the like around the track (the game only, not the editor). */
-  private readonly scenery: Scenery | null;
+  private scenery: Scenery | null;
   /** Words painted in the run-off, from the track's 'wallText' landmarks (the game only). */
   private readonly paintings: { x: number; y: number; angle: number; text: string }[] = [];
+
+  /** Redo the scenery's trees from where the real woods are (once the map has loaded). */
+  useTreeMap(map: TreeMap): void {
+    if (this.scenery) this.scenery = new Scenery(this.track, map);
+  }
 
   constructor(
     readonly track: Track,
