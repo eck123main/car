@@ -42,6 +42,8 @@ export interface Prop {
   part: number;
   /** A piece broken off another prop: gone when that one is stood back up. */
   piece: boolean;
+  /** Flew over the barriers: it lies out there, walls no longer hold it. */
+  over: boolean;
   /** Track sample it stands by (for walls). */
   index: number;
 }
@@ -73,8 +75,10 @@ const BOARD = { hx: 1, hy: 0.75, hz: 0.14 };
 const BLOCK = { hx: 0.45, hy: 0.45, hz: 0.45 };
 const GRAVITY = 9.81;
 /** Foam is light: the air slows it hard (1/s). */
-const AIR_DRAG = 0.85;
+const AIR_DRAG = 0.3;
 const SLIDE = 9;
+/** Above this (m, its lowest corner) a prop clears the barriers and lands beyond them. */
+const WALL_TOP = 1.2;
 /** Car half length / width (m) for hits. */
 const CAR_HALF_LENGTH = 2.8;
 const CAR_HALF_WIDTH = 1;
@@ -193,11 +197,11 @@ export class TrackProps {
   private knock(p: Prop, car: PropCar, speed: number, side: number, cos: number, sin: number): void {
     const wasUp = p.state === 'up';
     // Light foam leaves faster than the car, glancing off to the side it was on.
-    const push = wasUp ? 1.15 + this.rnd() * 0.25 : 0.9;
+    const push = wasUp ? 1.4 + this.rnd() * 0.35 : 1;
     const outward = (1.5 + speed * 0.12) * side;
     p.vx = car.vx * push - sin * outward;
     p.vy = car.vy * push + cos * outward;
-    p.vz = Math.max(p.vz, Math.min(11, 1.8 + speed * 0.13 + this.rnd() * 2));
+    p.vz = Math.max(p.vz, Math.min(12, 2.5 + speed * 0.12 + this.rnd() * 2.5));
     p.wPitch = -(5 + speed * 0.32) * (0.7 + this.rnd() * 0.6);
     p.wYaw = (this.rnd() - 0.5) * (4 + speed * 0.25);
     p.wRoll = (this.rnd() - 0.5) * (3 + speed * 0.15);
@@ -234,8 +238,8 @@ export class TrackProps {
         x: p.x + (this.rnd() - 0.5) * p.hx * 2,
         y: p.y + (this.rnd() - 0.5) * p.hx * 2,
         z: 0.3 + this.rnd() * 1.2,
-        vx: car.vx * (0.5 + this.rnd() * 0.8) + (this.rnd() - 0.5) * spread,
-        vy: car.vy * (0.5 + this.rnd() * 0.8) + (this.rnd() - 0.5) * spread,
+        vx: car.vx * (0.7 + this.rnd() * 0.9) + (this.rnd() - 0.5) * spread,
+        vy: car.vy * (0.7 + this.rnd() * 0.9) + (this.rnd() - 0.5) * spread,
         vz: 2 + this.rnd() * (3 + speed * 0.08),
         spin: this.rnd() * 6,
         life: 2.5 + this.rnd() * 3,
@@ -263,8 +267,8 @@ export class TrackProps {
     p.z = low;
     if (p.vz < -2) {
       p.vz = -p.vz * 0.32;
-      p.vx *= 0.75;
-      p.vy *= 0.75;
+      p.vx *= 0.85;
+      p.vy *= 0.85;
       p.wPitch *= -0.55;
       p.wYaw *= 0.6;
       p.wRoll *= 0.5;
@@ -300,6 +304,11 @@ export class TrackProps {
     const s = hit.sample;
     const wall = (hit.d >= 0 ? s.wallR : s.wallL) - p.hz - 0.2;
     if (Math.abs(hit.d) <= wall) return;
+    // High enough, it sails over the barrier.
+    if (p.over || p.z - lowest(p) > WALL_TOP) {
+      p.over = true;
+      return;
+    }
     const side = Math.sign(hit.d);
     const over = Math.abs(hit.d) - wall;
     p.x -= s.nx * side * over;
@@ -318,13 +327,13 @@ function newProp(kind: PropKind, label: string, x: number, y: number, yaw: numbe
   const p: Prop = {
     kind, label, homeX: x, homeY: y, homeYaw: yaw, x, y, z: size.hy, vx: 0, vy: 0, vz: 0,
     yaw, pitch: 0, roll: 0, wYaw: 0, wPitch: 0, wRoll: 0, state: 'up', downFor: 0,
-    hx: size.hx, hy: size.hy, hz: size.hz, part: 1, piece: false, index,
+    hx: size.hx, hy: size.hy, hz: size.hz, part: 1, piece: false, over: false, index,
   };
   return p;
 }
 
 function standUp(p: Prop): void {
-  Object.assign(p, { x: p.homeX, y: p.homeY, z: p.hy, vx: 0, vy: 0, vz: 0, yaw: p.homeYaw, pitch: 0, roll: 0, wYaw: 0, wPitch: 0, wRoll: 0, state: 'up', downFor: 0, part: 1 });
+  Object.assign(p, { x: p.homeX, y: p.homeY, z: p.hy, vx: 0, vy: 0, vz: 0, yaw: p.homeYaw, pitch: 0, roll: 0, wYaw: 0, wPitch: 0, wRoll: 0, state: 'up', downFor: 0, part: 1, over: false });
 }
 
 function nearestFlat(pitch: number): number {

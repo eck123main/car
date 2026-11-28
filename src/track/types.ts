@@ -78,7 +78,17 @@ export type LandmarkType =
   /** Observation tower with red streamers fanning down to the ground (COTA), `size` = height. */
   | 'tower'
   /** Stacked glass floors under wide roofs (the Indianapolis Pagoda), `size` = height. */
-  | 'pagoda';
+  | 'pagoda'
+  /** Apartment blocks with balconies right behind the barriers from `from` to `to`, `gap` m past the wall (Monaco). */
+  | 'facades'
+  /** The Monte Carlo Casino with its gardens and fountain at `at`. */
+  | 'casino'
+  /** A rock with an old town and a palace on top (Monaco-Ville), `size` = half its length. */
+  | 'rock'
+  /** A swimming pool on a deck over the water at `at`, `gap` m past the wall. */
+  | 'pool'
+  /** Palm trees in a row from `from` to `to`, `gap` m past the wall. */
+  | 'palms';
 
 export interface Landmark {
   type: LandmarkType;

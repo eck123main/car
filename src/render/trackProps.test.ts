@@ -46,9 +46,9 @@ describe('foam boards and blocks', () => {
     expect(Math.hypot(p.x - p.homeX, p.y - p.homeY)).toBeGreaterThan(5);
     expect(Math.abs(Math.cos(p.pitch) * Math.cos(p.roll))).toBeLessThan(0.05);
     expect(p.z).toBeCloseTo(p.hz, 2);
-    // Never through the wall.
+    // Never through the wall (only over it, flying high).
     const hit = track.query(p.x, p.y, p.index)!;
-    expect(Math.abs(hit.d)).toBeLessThanOrEqual((hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL) + 0.01);
+    if (!p.over) expect(Math.abs(hit.d)).toBeLessThanOrEqual((hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL) + 0.01);
     for (let t = 0; t < 20; t += 0.05) props.update([], 0.05);
     expect(p.state).toBe('up');
     expect(p.x).toBe(p.homeX);

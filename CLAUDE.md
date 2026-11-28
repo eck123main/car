@@ -453,7 +453,7 @@ exactly the same as the top-down game. The 2D canvas stays on top and keeps the 
   that looks round and blinks, the Earth turning, a smiley, fireworks, 10 s each, facing the nearest track),
   tower (COTA's observation tower with its red streamers), pagoda (Indianapolis), flames (Baku's towers), sands (Marina Bay Sands),
   walls (Baku's old city), strip (Las Vegas), stadium (Mexico's Foro Sol), sign (Wall of
-  Champions), wallText (small words on the wall itself, in 2D in the run-off beside it: the joke at Suzuka's 130R). Big landmarks move further out until clear of every part of the track, and warn in
+  Champions), wallText (small words on the wall itself, in 2D in the run-off beside it: the joke at Suzuka's 130R). **Monaco** (`src/render3d/riviera.ts`): pastel apartment blocks with shutters, balconies with people and shop awnings right behind the barriers (`facades`, one instanced mesh), the Casino with towers, dome, gardens and fountain at Casino Square (`casino`; its gardens keep stands out), the Rock with the palace, cathedral and old town (`rock`), a pool on a deck over the harbour (`pool`), palm rows (`palms`, 2 draw calls), and a harbour of yachts moored stern-to plus superyachts with helipads further out (all boats in the merged mesh). Monaco chase view ~125 draw calls (was 120). Big landmarks move further out until clear of every part of the track, and warn in
   the console if there's no room. Every real circuit but Silverstone, Donington and the test track has a
   block (Hockenheim's Motodrom is a stadium).
   Note: Monaco's start line and pits in the track file are at Casino Square, not on the real
@@ -614,7 +614,7 @@ Top-down 2D car physics that feels like an F1 car:
 - **Brake boards** (150 / 100 / 50 m; 150 only after a long fast stretch) are drawn before slow corners that
   follow a fast stretch. **They are foam and smashable** (`src/render/trackProps.ts`, looks only, never
   physics): a car hitting one throws it tumbling ahead (lighter than the car, so faster), it bounces, slides
-  and lies flat, shedding foam crumbs; over 32 m/s a board snaps in two. Orange foam blocks sit at chicanes
+  and lies flat, shedding foam crumbs; over 32 m/s a board snaps in two. Boards fly far (a 50 m/s hit throws one ~140 m, 85 m/s ~280 m) and can clear the wall when high enough. Orange foam blocks sit at chicanes
   (inside of the first apex, or in the escape road straight on where the inside has no room, like Monza).
   Walls stop them. Marshals stand them back up 18 s later once no car is within 70 m; a new race resets them.
   Each machine works it out from the cars it shows (`GameScreen.knockProps`, every car not ghosted by an

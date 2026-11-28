@@ -4,6 +4,7 @@ import type { Compass, Landmark, SceneryDef } from '../track/types';
 import type { Terrain } from './terrain';
 import { at, QuadBuilder } from './trackMesh';
 import { sphereShowMaterial } from './sphereShow';
+import { Riviera } from './riviera';
 
 /**
  * What makes each real circuit recognisable in 3D, from the `scenery` block of its track file:
@@ -161,6 +162,8 @@ export class Landmarks {
   private readonly circles: { x: number; y: number; r: number }[] = [];
   private readonly buildings: { x: number; y: number; w: number; d: number; h: number; angle: number }[] = [];
   private readonly disposables: { dispose(): void }[] = [];
+  /** Street-circuit landmarks (Monaco): facades, casino, rock, pool, palms. */
+  private readonly riviera: Riviera;
   /** Animated LED screens (the Sphere). */
   private readonly shows: THREE.ShaderMaterial[] = [];
 
@@ -174,9 +177,30 @@ export class Landmarks {
     this.n = this.ss.length;
     this.rnd = rng(track.length * 7 + 3);
     const def = track.scenery;
+    this.riviera = new Riviera({
+      ss: this.ss,
+      solid: this.solid,
+      rnd: this.rnd,
+      night: look.night,
+      wall: (s, side) => this.wall(s, side),
+      clear: (x, y, margin) => this.clear(x, y, margin),
+      blocked: (x, y, margin) => this.blockedBy(x, y, margin),
+      range: (from, to, step) => this.range(from, to, step),
+      sample: (f) => this.sample(f),
+      spot: (s, side, gap, r) => this.spot(s, side, gap, r),
+      groundAt: (x, y) => terrain.heightAt(x, y),
+      keep: (x, y, r) => this.circles.push({ x, y, r }),
+      add: (obj, ...d) => {
+        this.group.add(obj);
+        this.disposables.push(...d);
+      },
+      pitSide: (s, side) => track.onPitSide(s, side) || (s.pit && (track.pit?.side ?? 0) === side) || s.pitWall,
+    });
     for (const sea of water.seas) this.addSea(sea);
-    for (const band of water.bands) this.addWater(band);
+    // Landmarks first, so the boats keep out of what's built over the water (a pool).
     for (const l of def?.landmarks ?? []) this.add(l);
+    for (const band of water.bands) this.addWater(band);
+    this.riviera.build();
     if (def?.city) this.addCity();
     if (def?.mountain) this.addMountain(def.mountain);
     if (this.ss.some((s) => s.deck)) this.addBridgePillars();
@@ -191,6 +215,10 @@ export class Landmarks {
 
   /** Somewhere trees and stands must keep away from (water, buildings, landmarks). */
   blocked(x: number, y: number, margin = 4): boolean {
+    return this.blockedBy(x, y, margin) || this.riviera.inLot(x, y, margin);
+  }
+
+  private blockedBy(x: number, y: number, margin: number): boolean {
     for (const c of this.circles) if (Math.hypot(x - c.x, y - c.y) < c.r + margin) return true;
     return this.water.levelAt(x, y, margin) !== null;
   }
@@ -279,6 +307,16 @@ export class Landmarks {
         return this.addTower(l.at ?? 0, side, l.gap ?? 60, l.size ?? 45);
       case 'pagoda':
         return this.addPagoda(l.at ?? 0, side, l.gap ?? 30, l.size ?? 40);
+      case 'facades':
+        return this.riviera.addFacades(l.from ?? 0, l.to ?? 0, side, l.gap ?? 3);
+      case 'casino':
+        return this.riviera.addCasino(l.at ?? 0, side, l.gap ?? 16);
+      case 'rock':
+        return this.riviera.addRock(l.at ?? 0, side, l.gap ?? 200, l.size ?? 70);
+      case 'pool':
+        return this.riviera.addPool(l.at ?? 0, side, l.gap ?? 7);
+      case 'palms':
+        return this.riviera.addPalms(l.from ?? 0, l.to ?? 0, side, l.gap ?? 2.5);
       // 'water' is drawn from waterOf; 'crossover' is in the track's heights; 'stadium' is built with the other stands (Scenery3d).
     }
   }
@@ -327,20 +365,104 @@ export class Landmarks {
       this.solid.quad(at(a, side * a0, la - 1), at(b, side * b0, lb - 1), at(b, side * b0, 0.02), at(a, side * a0, 0.02), '#b9b3a6');
     }
     this.mesh(water.build(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-    if (!w.boats) return;
-    for (let k = 0; k < idx.length; k += 6) {
-      if (this.rnd() < 0.3) continue;
+    if (w.boats) this.addBoats(idx, w);
+  }
+
+  /**
+   * A harbour full of boats: yachts moored stern-to along the quay, superyachts with stepped decks
+   * and helipads side-on further out, sailing boats with tall masts. Each takes its own berth.
+   */
+  private addBoats(idx: number[], w: Water['bands'][number]): void {
+    const { side, gap, width, level } = w;
+    const free = (s: TrackSample, o: number, a: number, r: number) => {
+      const p = at(s, side * o, 0, a);
+      return !this.circles.some((c) => Math.hypot(p[0] - c.x, p[2] - c.y) < c.r + r);
+    };
+    // Inner row: stern to the quay, one every few metres.
+    let berth = 0;
+    for (let k = 0; k < idx.length; k++) {
       const s = this.ss[idx[k]];
-      const off = this.wall(s, side) + gap + 6 + this.rnd() * Math.min(width - 12, 60);
-      const len = 12 + this.rnd() * 22;
-      const beam = len * 0.3;
-      const lift = level - s.z;
-      // Moored side-on to the quay, with a cabin.
-      const p = (o: number, along: number, h: number) => at(s, side * o, h + lift, along);
-      const hull = (o0: number, o1: number, a0: number, a1: number, h0: number, h1: number, c: string) =>
-        this.solid.box([p(o0, a0, h0), p(o0, a1, h0), p(o1, a1, h0), p(o1, a0, h0)], [p(o0, a0, h1), p(o0, a1, h1), p(o1, a1, h1), p(o1, a0, h1)], c);
-      hull(off, off + beam, -len / 2, len / 2, -0.5, 2.2, '#f4f4f2');
-      hull(off + beam * 0.2, off + beam * 0.8, -len * 0.25, len * 0.2, 2.2, 4, '#dfe5ea');
+      berth -= 2;
+      if (berth > 0) continue;
+      const sail = this.rnd() < 0.2;
+      const len = sail ? 10 + this.rnd() * 6 : 13 + this.rnd() * 17;
+      const beam = len * (sail ? 0.3 : 0.27);
+      const o0 = this.wall(s, side) + gap + 1;
+      if (o0 + len > this.wall(s, side) + gap + width - 4 || !free(s, o0 + len / 2, 0, len / 2)) {
+        berth = 4;
+        continue;
+      }
+      berth = beam + 1.5 + (this.rnd() < 0.15 ? 6 : 0);
+      this.vessel(s, side, level, { out: true, o: o0, a: 0, len, beam, kind: sail ? 'sail' : 'yacht' });
+    }
+    // Outer row: superyachts side-on.
+    let a = 0;
+    for (let k = 0; k < idx.length; k++) {
+      a -= 2;
+      if (a > 0) continue;
+      const s = this.ss[idx[k]];
+      const len = 40 + this.rnd() * 32;
+      const beam = len * 0.17;
+      const o = this.wall(s, side) + gap + 44 + this.rnd() * Math.max(0, Math.min(width - 60, 50));
+      if (o + beam > this.wall(s, side) + gap + width - 2 || !free(s, o, 0, len / 2)) {
+        a = 6;
+        continue;
+      }
+      a = len + 12 + this.rnd() * 20;
+      this.vessel(s, side, level, { out: false, o, a: -len / 2, len, beam, kind: 'super' });
+    }
+  }
+
+  /** One boat: hull with a pointed bow, decks, windows; `out` = bow pointing away from the quay. */
+  private vessel(s: TrackSample, side: number, level: number, b: { out: boolean; o: number; a: number; len: number; beam: number; kind: 'yacht' | 'super' | 'sail' }): void {
+    const lift = level - s.z;
+    // u along the boat from the stern, v across it.
+    const p = (u: number, v: number, h: number) => (b.out ? at(s, side * (b.o + u), h + lift, b.a + v) : at(s, side * (b.o + v), h + lift, b.a + u));
+    const q = this.solid;
+    const box = (u0: number, u1: number, v0: number, v1: number, h0: number, h1: number, c: string, taper = 0, bowNarrow = 1) =>
+      q.box(
+        [p(u0, v0 * (1 - taper), h0), p(u0, v1 * (1 - taper), h0), p(u1, v1 * (1 - taper) * bowNarrow, h0), p(u1, v0 * (1 - taper) * bowNarrow, h0)],
+        [p(u0, v0, h1), p(u0, v1, h1), p(u1, v1 * bowNarrow, h1), p(u1, v0 * bowNarrow, h1)],
+        c,
+      );
+    const L = b.len, B = b.beam / 2;
+    const dark = this.look.night ? '#ffe3a8' : '#1d2630';
+    const hullColor = b.kind === 'super' ? (this.rnd() < 0.4 ? '#1b2a44' : '#f7f7f5') : b.kind === 'sail' ? (this.rnd() < 0.3 ? '#203a5c' : '#f4f4f2') : '#f7f7f5';
+    const free = b.kind === 'super' ? 3 : 1.4;
+    // Hull: the main body, then the bow coming to a point.
+    box(0, L * 0.72, -B, B, -0.8, free, hullColor, 0.25);
+    box(L * 0.72, L, -B, B, -0.8, free, hullColor, 0.25, 0.08);
+    // Waterline stripe and deck.
+    box(-0.05, L * 0.72, -B - 0.05, B + 0.05, free - 0.5, free - 0.2, b.kind === 'super' ? '#c9a548' : '#2a4f7a');
+    q.quad(p(0, -B, free + 0.01), p(L * 0.72, -B, free + 0.01), p(L * 0.72, B, free + 0.01), p(0, B, free + 0.01), '#c8a77a');
+    if (b.kind === 'sail') {
+      box(L * 0.35, L * 0.65, -B * 0.6, B * 0.6, free, free + 1, '#e8eaec');
+      box(L * 0.5 - 0.1, L * 0.5 + 0.1, -0.1, 0.1, free, free + L * 1.1, '#d9dde1');
+      box(L * 0.2, L * 0.5, -0.06, 0.06, free + 1.6, free + 1.8, '#d9dde1');
+      return;
+    }
+    // Decks stepping back towards the stern, each with a band of dark glass.
+    const decks = b.kind === 'super' ? 3 + Math.floor(this.rnd() * 2) : 1 + Math.floor(this.rnd() * 2);
+    const dh = b.kind === 'super' ? 2.8 : 1.7;
+    for (let d = 0; d < decks; d++) {
+      const u0 = L * (0.12 + d * 0.05);
+      const u1 = L * (0.72 - d * 0.1);
+      const w = B * (0.9 - d * 0.08);
+      const h0 = free + d * dh;
+      box(u0, u1, -w, w, h0, h0 + dh, '#f4f4f2');
+      box(u0 + 0.3, u1 - 0.3, -w - 0.03, w + 0.03, h0 + dh * 0.35, h0 + dh * 0.8, dark);
+    }
+    const topH = free + decks * dh;
+    // Mast with radar, and (superyachts) a helipad on the foredeck.
+    const mast = b.kind === 'super' ? 6 : 2.5;
+    box(L * 0.45, L * 0.47, -0.15, 0.15, topH, topH + mast, '#e8eaec');
+    box(L * 0.42, L * 0.5, -1, 1, topH + mast * 0.7, topH + mast * 0.7 + 0.2, '#e8eaec');
+    if (b.kind === 'super') {
+      const hc = L * 0.8;
+      const pad = B * 0.6;
+      q.quad(p(hc - pad, -pad, free + 0.05), p(hc + pad, -pad, free + 0.05), p(hc + pad, pad, free + 0.05), p(hc - pad, pad, free + 0.05), '#3c4248');
+      q.quad(p(hc - pad * 0.5, -0.25, free + 0.08), p(hc + pad * 0.5, -0.25, free + 0.08), p(hc + pad * 0.5, 0.25, free + 0.08), p(hc - pad * 0.5, 0.25, free + 0.08), '#ffffff');
+      q.quad(p(hc - 0.25, -pad * 0.5, free + 0.08), p(hc + 0.25, -pad * 0.5, free + 0.08), p(hc + 0.25, pad * 0.5, free + 0.08), p(hc - 0.25, pad * 0.5, free + 0.08), '#ffffff');
     }
   }
 
