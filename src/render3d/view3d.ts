@@ -415,7 +415,7 @@ export class View3D {
     const solid = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const paint = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     // The land, following the track's real heights (and under any water).
-    const water = waterOf(track);
+    const water = waterOf(track, trees);
     const terrain = new Terrain(track, (x, y) => water.levelAt(x, y));
     const meshes = buildTrackMeshes(track, look, (x, y) => terrain.heightAt(x, y));
     this.scene.add(new THREE.Mesh(meshes.ground, ground), new THREE.Mesh(meshes.walls, solid), new THREE.Mesh(meshes.paint, paint));

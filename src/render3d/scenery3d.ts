@@ -329,6 +329,7 @@ export class Scenery3d {
     const near: { x: number; y: number; cover: string }[] = [];
     const far: { x: number; y: number; cover: string }[] = [];
     for (const c of map.cells()) {
+      if (c.cover === 'water') continue;
       const hit = this.track.query(c.x, c.y);
       const past = hit ? Math.abs(hit.d) - (hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL) : Infinity;
       if (past < 3) continue;

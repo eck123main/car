@@ -12,6 +12,7 @@ import type { TreeMap } from '../track/treeMap';
 
 const COLORS = {
   patch: '#22421f',
+  water: '#2f6e8c',
   treeShadow: '#142b13',
   tree: '#2b5427',
   treeLight: '#37682f',
@@ -44,6 +45,7 @@ const CELL = 160;
 
 interface Layers {
   patches: Path2D;
+  water: Path2D;
   treeShadow: Path2D;
   trees: Path2D;
   treeLight: Path2D;
@@ -68,6 +70,7 @@ interface Cell {
 function newLayers(): Layers {
   return {
     patches: new Path2D(),
+    water: new Path2D(),
     treeShadow: new Path2D(),
     trees: new Path2D(),
     treeLight: new Path2D(),
@@ -113,6 +116,7 @@ export class Scenery {
       for (const c of cells) ctx.fill(pick(c.layers));
     };
     fill((l) => l.patches, COLORS.patch);
+    fill((l) => l.water, COLORS.water);
     fill((l) => l.treeShadow, COLORS.treeShadow);
     fill((l) => l.trees, COLORS.tree);
     fill((l) => l.treeLight, COLORS.treeLight);
@@ -210,6 +214,13 @@ export class Scenery {
       circle(l.treeLight, px - r * 0.3, py - r * 0.3, r * 0.45);
     };
     for (const c of map.cells()) {
+      if (c.cover === 'water') {
+        // Lakes and rivers: the cell as a square, slightly oversized so they join up.
+        if (!this.clear.near(c.x, c.y) || this.clear.distance(c.x, c.y, 6) < 6) continue;
+        const h = map.cell / 2 + 0.3;
+        this.at(c.x, c.y, h).water.rect(c.x - h, c.y - h, h * 2, h * 2);
+        continue;
+      }
       const k = this.rand(c.x, c.y, 5);
       const jx = (this.rand(c.x, c.y, 6) - 0.5) * map.cell, jy = (this.rand(c.x, c.y, 7) - 0.5) * map.cell;
       const r = this.rand(c.x, c.y, 8);

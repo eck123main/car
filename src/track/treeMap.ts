@@ -3,11 +3,11 @@ import type { TrackDef } from './types';
 /**
  * Where the real trees are round a circuit, from OpenStreetMap (made by `scripts/osm-trees.ts`,
  * files in `src/tracks/trees/`): a grid of what covers the land (woods by leaf type, scrub,
- * orchards, parks) plus single mapped trees and tree rows. Game coordinates. Loaded on demand,
+ * orchards, parks, lakes and rivers) plus single mapped trees and tree rows. Game coordinates. Loaded on demand,
  * one small file per track, only by the 3D view.
  */
-export type Cover = 'none' | 'park' | 'scrub' | 'orchard' | 'mixed' | 'needle' | 'broad';
-const CODES: Record<string, Cover> = { '.': 'none', p: 'park', s: 'scrub', o: 'orchard', m: 'mixed', n: 'needle', b: 'broad' };
+export type Cover = 'none' | 'park' | 'scrub' | 'orchard' | 'mixed' | 'needle' | 'broad' | 'water';
+const CODES: Record<string, Cover> = { '.': 'none', p: 'park', s: 'scrub', o: 'orchard', m: 'mixed', n: 'needle', b: 'broad', w: 'water' };
 
 export interface TreeMapData {
   cell: number;
@@ -57,6 +57,41 @@ export class TreeMap {
   get useful(): boolean {
     const covered = this.cover.filter((c) => c !== 'none').length;
     return covered > this.cover.length * 0.01 || this.trees.length >= 100;
+  }
+
+  /** The cell index at (x, y), or -1 outside the map. */
+  index(x: number, y: number): number {
+    const cx = Math.floor((x - this.x0) / this.cell);
+    const cy = Math.floor((y - this.y0) / this.cell);
+    return cx < 0 || cy < 0 || cx >= this.w || cy >= this.h ? -1 : cy * this.w + cx;
+  }
+
+  /**
+   * Lakes and rivers: each connected patch of water cells gets a number (-1 = land), so each can
+   * have its own level.
+   */
+  waterBodies(): { body: Int32Array; count: number } {
+    const body = new Int32Array(this.cover.length).fill(-1);
+    let count = 0;
+    for (let i = 0; i < body.length; i++) {
+      if (this.cover[i] !== 'water' || body[i] >= 0) continue;
+      const stack = [i];
+      body[i] = count;
+      while (stack.length) {
+        const j = stack.pop()!;
+        const cx = j % this.w, cy = (j - cx) / this.w;
+        for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
+          if (nx < 0 || ny < 0 || nx >= this.w || ny >= this.h) continue;
+          const k = ny * this.w + nx;
+          if (this.cover[k] === 'water' && body[k] < 0) {
+            body[k] = count;
+            stack.push(k);
+          }
+        }
+      }
+      count++;
+    }
+    return { body, count };
   }
 
   /** What covers the land at (x, y); outside the map, nothing is known ('none'). */

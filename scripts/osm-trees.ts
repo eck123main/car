@@ -24,6 +24,10 @@ const FEATURES: Record<string, string> = {
   jacarepagua: 'br-1977', jeddah: 'sa-2021', miami: 'us-2022', lusail: 'qa-2004', madrid: 'es-2026',
   baku: 'az-2016', 'las-vegas': 'us-2023', indianapolis: 'us-1909', 'buenos-aires': 'ar-1952',
   kyalami: 'za-1961', 'watkins-glen': 'us-1956',
+  // Lined up with OpenStreetMap by scripts/fit-osm.ts (their own traces weren't kept).
+  ...Object.fromEntries(
+    ['brands-hatch', 'jerez', 'zolder', 'donington', 'dijon', 'jarama', 'anderstorp', 'mosport', 'aida', 'bahrain-outer', 'mont-tremblant', 'fuji', 'yeongam', 'buddh', 'valencia', 'adelaide', 'long-beach', 'reims', 'detroit', 'phoenix'].map((id) => [id, `fit-${id}`]),
+  ),
 };
 const SCALES = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 /** Grid cell (game metres) and how far round the track it reaches. */
@@ -36,7 +40,7 @@ const ci = args.indexOf('--cache');
 const cacheDir = ci >= 0 ? args.splice(ci, 2)[1] : undefined;
 const geoFiles = args.filter((a) => a.endsWith('.geojson'));
 const only = args.filter((a) => !a.endsWith('.geojson'));
-type Feature = { properties: { id: string }; geometry: { coordinates: [number, number][] } };
+type Feature = { properties: { id: string; lat0?: number; lon0?: number; scale?: number }; geometry: { coordinates: [number, number][] } };
 const features = geoFiles.flatMap((f) => (JSON.parse(readFileSync(f, 'utf8')) as { features: Feature[] }).features);
 if (cacheDir && !existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
 if (!existsSync('src/tracks/trees')) mkdirSync('src/tracks/trees');
@@ -52,12 +56,13 @@ for (const id of only.length ? only : Object.keys(FEATURES)) {
   }
   const track = new Track({ ...TRACKS[id], scenery: undefined });
   const coords = feature.geometry.coordinates;
-  const lat0 = coords.reduce((s, c) => s + c[1], 0) / coords.length;
-  const lon0 = coords.reduce((s, c) => s + c[0], 0) / coords.length;
+  // Fitted features say where the game's origin is; bacinger's were centred on their mean.
+  const lat0 = feature.properties.lat0 ?? coords.reduce((s, c) => s + c[1], 0) / coords.length;
+  const lon0 = feature.properties.lon0 ?? coords.reduce((s, c) => s + c[0], 0) / coords.length;
   const mPerLon = 111_320 * Math.cos((lat0 * Math.PI) / 180);
   const mPerLat = 110_540;
   let best = { scale: 0, fit: Infinity };
-  for (const scale of SCALES) {
+  for (const scale of feature.properties.scale ? [feature.properties.scale] : SCALES) {
     const pts = coords.map(([lon, lat]) => [(lon - lon0) * mPerLon * scale, -(lat - lat0) * mPerLat * scale] as Pt);
     let sum = 0;
     for (let i = 0; i < track.samples.length; i += 5) {
@@ -86,14 +91,16 @@ for (const id of only.length ? only : Object.keys(FEATURES)) {
   const south = lat0 - (y0 + h * CELL) / (mPerLat * scale), north = lat0 - y0 / (mPerLat * scale);
   const west = lon0 + x0 / (mPerLon * scale), east = lon0 + (x0 + w * CELL) / (mPerLon * scale);
   const bbox = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
-  const els = await overpass(id, bbox);
+  const els = [...(await overpass(id, bbox, 'trees')), ...(await overpass(id, bbox, 'water'))];
 
   // Rasterise: woods beat orchards beat scrub beat parks.
   const grid = new Uint8Array(w * h).fill(0);
-  const RANK: Record<string, number> = { '.': 0, p: 1, s: 2, o: 3, m: 4, b: 5, n: 5 };
-  const CODES = '.psomnb';
+  const RANK: Record<string, number> = { '.': 0, p: 1, s: 2, o: 3, m: 4, b: 5, n: 5, w: 9 };
+  const CODES = '.psomnbw';
   const trees: Pt[] = [];
   const kindOf = (t: Record<string, string>): string | null => {
+    // Lakes, reservoirs, ponds, basins and rivers mapped as areas (not the sea: its coastline is a line).
+    if (t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir' || t.landuse === 'basin') return t.water === 'wastewater' || t.intermittent === 'yes' ? null : 'w';
     if (t.natural === 'wood' || t.landuse === 'forest') return t.leaf_type === 'broadleaved' ? 'b' : t.leaf_type === 'needleleaved' ? 'n' : 'm';
     if (t.landuse === 'orchard') return 'o';
     if (t.natural === 'scrub') return 's';
@@ -168,13 +175,15 @@ for (const id of only.length ? only : Object.keys(FEATURES)) {
   const json = JSON.stringify(out);
   writeFileSync(`src/tracks/trees/${id}.json`, json + '\n');
   const pct = (c: string) => (((counts[c] ?? 0) / (w * h)) * 100).toFixed(0);
-  console.log(`${id}: scale ${scale}, ${polys} areas, wood ${pct('b')}/${pct('n')}/${pct('m')}% (broad/needle/mixed), scrub ${pct('s')}%, park ${pct('p')}%, orchard ${pct('o')}%, ${kept.length} single trees, ${(json.length / 1024).toFixed(0)} KB`);
+  console.log(`${id}: scale ${scale}, ${polys} areas, wood ${pct('b')}/${pct('n')}/${pct('m')}% (broad/needle/mixed), scrub ${pct('s')}%, park ${pct('p')}%, orchard ${pct('o')}%, water ${pct('w')}%, ${kept.length} single trees, ${(json.length / 1024).toFixed(0)} KB`);
 }
 
-async function overpass(id: string, bbox: string): Promise<El[]> {
-  const file = cacheDir ? `${cacheDir}/trees-${id}.json` : null;
+async function overpass(id: string, bbox: string, what: 'trees' | 'water'): Promise<El[]> {
+  const file = cacheDir ? `${cacheDir}/${what}-${id}.json` : null;
   if (file && existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as El[];
-  const q = `[out:json][timeout:120];(way["natural"~"^(wood|scrub|tree_row)$"](${bbox});relation["natural"~"^(wood|scrub)$"](${bbox});way["landuse"~"^(forest|orchard)$"](${bbox});relation["landuse"~"^(forest|orchard)$"](${bbox});way["leisure"~"^(park|garden)$"](${bbox});relation["leisure"="park"](${bbox});node["natural"="tree"](${bbox}););out geom;`;
+  const q = what === 'water'
+    ? `[out:json][timeout:120];(way["natural"="water"](${bbox});relation["natural"="water"](${bbox});way["waterway"="riverbank"](${bbox});way["landuse"~"^(reservoir|basin)$"](${bbox}););out geom;`
+    : `[out:json][timeout:120];(way["natural"~"^(wood|scrub|tree_row)$"](${bbox});relation["natural"~"^(wood|scrub)$"](${bbox});way["landuse"~"^(forest|orchard)$"](${bbox});relation["landuse"~"^(forest|orchard)$"](${bbox});way["leisure"~"^(park|garden)$"](${bbox});relation["leisure"="park"](${bbox});node["natural"="tree"](${bbox}););out geom;`;
   for (let attempt = 0; attempt < 5; attempt++) {
     await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
     const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'f1-topdown-scenery-script' } });

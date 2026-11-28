@@ -6,6 +6,7 @@ import { at, QuadBuilder } from './trackMesh';
 import { sphereShowMaterial } from './sphereShow';
 import { Riviera, type RivieraKit } from './riviera';
 import { Countryside } from './countryside';
+import type { TreeMap } from '../track/treeMap';
 
 /**
  * What makes each real circuit recognisable in 3D, from the `scenery` block of its track file:
@@ -60,11 +61,16 @@ export function lookOf(def: SceneryDef | null): Look {
 export interface Water {
   seas: { dx: number; dy: number; from: number; level: number }[];
   bands: { from: number; to: number; side: number; gap: number; width: number; d0: number; d1: number; level: number; boats: boolean }[];
+  /** Real lakes and rivers from the track's map (OpenStreetMap): their cells and each one's level. */
+  lakes: { map: TreeMap; body: Int32Array; levels: number[] } | null;
   /** The water level at a point, or null on land. */
   levelAt(x: number, y: number, margin?: number): number | null;
 }
 
-export function waterOf(track: Track): Water {
+/** Real lakes and rivers under this many cells (ditches, garden ponds) are left out. */
+const MIN_LAKE_CELLS = 6;
+
+export function waterOf(track: Track, map: TreeMap | null = null): Water {
   const ss = track.samples;
   const n = ss.length;
   const def = track.scenery;
@@ -94,11 +100,38 @@ export function waterOf(track: Track): Water {
     }
     bands.push({ from: l.from ?? 0, to: l.to ?? 0, side, gap, width, d0, d1, level, boats: !!l.boats });
   }
+  // Each lake sits a metre under the lowest road beside any part of it.
+  let lakes: Water['lakes'] = null;
+  if (map) {
+    const { body, count } = map.waterBodies();
+    const levels = new Array<number>(count).fill(Infinity);
+    const size = new Array<number>(count).fill(0);
+    for (let i = 0; i < body.length; i++) {
+      const b = body[i];
+      if (b < 0) continue;
+      size[b]++;
+      const cx = i % map.w, cy = (i - cx) / map.w;
+      const hit = track.query(map.x0 + (cx + 0.5) * map.cell, map.y0 + (cy + 0.5) * map.cell);
+      if (hit) levels[b] = Math.min(levels[b], hit.sample.ground - 1);
+    }
+    for (let i = 0; i < body.length; i++) if (body[i] >= 0 && (size[body[i]] < MIN_LAKE_CELLS || !Number.isFinite(levels[body[i]]))) body[i] = -1;
+    if (size.some((n) => n >= MIN_LAKE_CELLS)) lakes = { map, body, levels };
+  }
+  const lakeAt = (x: number, y: number): number | null => {
+    if (!lakes) return null;
+    const i = lakes.map.index(x, y);
+    return i >= 0 && lakes.body[i] >= 0 ? lakes.levels[lakes.body[i]] : null;
+  };
   return {
     seas,
     bands,
+    lakes,
     levelAt(x, y, margin = 0) {
       for (const s of seas) if (x * s.dx + y * s.dy > s.from - margin) return s.level;
+      if (lakes) {
+        const l = lakeAt(x, y) ?? (margin > 0 ? (lakeAt(x + margin, y) ?? lakeAt(x - margin, y) ?? lakeAt(x, y + margin) ?? lakeAt(x, y - margin)) : null);
+        if (l !== null) return l;
+      }
       if (bands.length === 0) return null;
       const hit = track.query(x, y);
       if (!hit) return null;
@@ -202,6 +235,7 @@ export class Landmarks {
     this.riviera = new Riviera(kit);
     this.country = new Countryside(kit);
     for (const sea of water.seas) this.addSea(sea);
+    if (water.lakes) this.addLakes(water.lakes);
     // Landmarks first, so the boats keep out of what's built over the water (a pool).
     for (const l of def?.landmarks ?? []) this.add(l);
     for (const band of water.bands) this.addWater(band);
@@ -481,6 +515,30 @@ export class Landmarks {
   }
 
   /** Sea beyond the circuit, from the shore line outwards. */
+  /** Real lakes and rivers (from the map): a flat quad per run of water cells along each row, at the lake's level. */
+  private addLakes(lakes: NonNullable<Water['lakes']>): void {
+    const { map, body, levels } = lakes;
+    const q = new QuadBuilder();
+    const color = this.look.night ? '#0d1e30' : '#2f6e8c';
+    for (let cy = 0; cy < map.h; cy++) {
+      for (let cx = 0; cx < map.w; ) {
+        const b = body[cy * map.w + cx];
+        if (b < 0) {
+          cx++;
+          continue;
+        }
+        let n = 1;
+        while (cx + n < map.w && body[cy * map.w + cx + n] === b) n++;
+        const x0 = map.x0 + cx * map.cell, x1 = x0 + n * map.cell;
+        const y0 = map.y0 + cy * map.cell, y1 = y0 + map.cell;
+        const h = levels[b];
+        q.quad([x0, h, y0], [x1, h, y0], [x1, h, y1], [x0, h, y1], color, true);
+        cx += n;
+      }
+    }
+    if (!q.empty) this.mesh(q.build(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  }
+
   private addSea(sea: Water['seas'][number]): void {
     const { dx, dy, from, level } = sea;
     const px = -dy, py = dx;
