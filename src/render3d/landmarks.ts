@@ -308,7 +308,7 @@ export class Landmarks {
       case 'pagoda':
         return this.addPagoda(l.at ?? 0, side, l.gap ?? 30, l.size ?? 40);
       case 'facades':
-        return this.riviera.addFacades(l.from ?? 0, l.to ?? 0, side, l.gap ?? 3);
+        return this.riviera.addFacades(l.from ?? 0, l.to ?? 0, side, l.gap ?? 3, l.style === 'downtown' ? 'downtown' : 'riviera', l.size ?? (l.style === 'downtown' ? 60 : 36));
       case 'casino':
         return this.riviera.addCasino(l.at ?? 0, side, l.gap ?? 16);
       case 'rock':

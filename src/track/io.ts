@@ -78,6 +78,8 @@ function parseScenery(data: unknown): SceneryDef | null {
       if (side) lm.side = side;
       if (typeof l.text === 'string') lm.text = l.text.slice(0, 40);
       if (l.boats === true) lm.boats = true;
+      const style = pick(l.style, ['riviera', 'downtown'] as const);
+      if (style) lm.style = style;
       out.landmarks.push(lm);
     }
   }

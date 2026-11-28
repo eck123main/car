@@ -79,7 +79,7 @@ export type LandmarkType =
   | 'tower'
   /** Stacked glass floors under wide roofs (the Indianapolis Pagoda), `size` = height. */
   | 'pagoda'
-  /** Apartment blocks with balconies right behind the barriers from `from` to `to`, `gap` m past the wall (Monaco). */
+  /** Blocks right behind the barriers from `from` to `to`, `gap` m past the wall, up to `size` m tall, `style` riviera (Monaco) or downtown. */
   | 'facades'
   /** The Monte Carlo Casino with its gardens and fountain at `at`. */
   | 'casino'
@@ -102,6 +102,8 @@ export interface Landmark {
   size?: number;
   text?: string;
   boats?: boolean;
+  /** Facades: `riviera` (default) or `downtown`. */
+  style?: 'riviera' | 'downtown';
 }
 
 export interface PitDef {

@@ -25,5 +25,5 @@
     [-62.2, 110.2], [-58.7, 107], [-54.1, 97], [-53.4, 91.8], [-55.2, 81.6]
   ],
   "drsZones": [{"detect":80,"start":180,"end":676},{"detect":804,"start":904,"end":1324}],
-  "scenery": {"city":true,"sea":"E"}
+  "scenery": {"city":true,"sea":"E","landmarks":[{"type":"facades","from":0.1,"to":0.9,"side":"left","gap":4,"style":"riviera","size":26},{"type":"facades","from":0.1,"to":0.9,"side":"right","gap":4,"style":"riviera","size":26},{"type":"palms","from":0.05,"to":0.95,"side":"left","gap":2.5},{"type":"palms","from":0.05,"to":0.95,"side":"right","gap":2.5}]}
 }

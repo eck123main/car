@@ -37,34 +37,36 @@ export interface RivieraKit {
 
 const PASTELS = ['#f3e3c3', '#f0d1b0', '#e8c39e', '#f5e6a8', '#e9d8c8', '#f2c9b8', '#dfe3d0', '#fff4e0', '#e6b98f', '#f1d7d0', '#e4d4b4'];
 const ROCK = ['#8b8170', '#7a7062', '#9a8f7c', '#857b69'];
+const DOWNTOWN = ['#a65e46', '#8f4a3a', '#b9a68c', '#9aa0a6', '#c7c2b8', '#7d8590', '#b07a55', '#d2c7b0', '#6e7a86'];
 const COPPER = '#6fa58f';
 const CREAM = '#ecdcb5';
 
 /** A facade: shuttered windows, balconies with people, shops with awnings at the bottom. */
-function facadeTexture(): THREE.CanvasTexture {
+function facadeTexture(glow = false): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 256;
   const ctx = c.getContext('2d')!;
   let seed = 7;
   const r = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-  ctx.fillStyle = '#ffffff';
+  const paint = night(ctx, glow);
+  paint('#ffffff');
   ctx.fillRect(0, 0, 128, 256);
   const floors = 8;
   const fh = 256 / floors;
   for (let f = 0; f < floors; f++) {
     const y = f * fh;
     // A thin cornice under every floor.
-    ctx.fillStyle = '#e6e0d6';
+    paint('#e6e0d6');
     ctx.fillRect(0, y + fh - 3, 128, 3);
     if (f === floors - 1) {
       // Shops: dark windows under striped awnings.
-      ctx.fillStyle = '#2b2622';
+      paint('#2b2622', 0.8);
       for (let k = 0; k < 4; k++) ctx.fillRect(4 + k * 32, y + 10, 24, fh - 12);
       for (let k = 0; k < 4; k++) {
         const col = ['#c8102e', '#1b5e3a', '#1d4fa8', '#7a1f3d'][Math.floor(r() * 4)];
         for (let st = 0; st < 6; st++) {
-          ctx.fillStyle = st % 2 ? '#ffffff' : col;
+          paint(st % 2 ? '#ffffff' : col);
           ctx.fillRect(2 + k * 32 + st * 4.6, y + 4, 4.6, 8);
         }
       }
@@ -74,36 +76,89 @@ function facadeTexture(): THREE.CanvasTexture {
       const x = 6 + k * 32;
       const open = r() < 0.55;
       // Window, its two shutters, and a balcony rail in front.
-      ctx.fillStyle = '#2b3440';
+      paint('#2b3440', 0.35);
       ctx.fillRect(x + 5, y + 6, 10, 18);
-      ctx.fillStyle = r() < 0.6 ? '#5c7a5a' : '#c9b78f';
+      paint(r() < 0.6 ? '#5c7a5a' : '#c9b78f');
       if (open) {
         ctx.fillRect(x, y + 6, 5, 18);
         ctx.fillRect(x + 15, y + 6, 5, 18);
       } else ctx.fillRect(x + 5, y + 6, 10, 18);
       if (r() < 0.6) {
-        ctx.fillStyle = '#d8d4cc';
+        paint('#d8d4cc');
         ctx.fillRect(x - 2, y + 22, 24, 3);
-        ctx.fillStyle = '#9a958c';
+        paint('#9a958c');
         for (let b = 0; b < 6; b++) ctx.fillRect(x - 1 + b * 4, y + 18, 1, 5);
         // People watching from the balcony.
         const people = Math.floor(r() * 3);
         for (let p = 0; p < people; p++) {
-          ctx.fillStyle = ['#d22b2b', '#1f5fd1', '#f2d22e', '#1b1b1b', '#ffffff', '#ff8a00'][Math.floor(r() * 6)];
+          paint(['#d22b2b', '#1f5fd1', '#f2d22e', '#1b1b1b', '#ffffff', '#ff8a00'][Math.floor(r() * 6)]);
           ctx.fillRect(x + 2 + p * 7, y + 13, 4, 7);
-          ctx.fillStyle = '#e0b090';
+          paint('#e0b090');
           ctx.fillRect(x + 3 + p * 7, y + 10, 2, 3);
         }
       }
     }
   }
   // The roof tiles, in the corner the boxes' tops are mapped to.
-  ctx.fillStyle = '#b5532f';
+  paint('#b5532f');
   ctx.fillRect(0, 0, 8, 8);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
+}
+
+/** A downtown front: a grid of windows over a glass shop floor, stone bands between floors. */
+function downtownTexture(glow = false): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  let seed = 11;
+  const r = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const paint = night(ctx, glow);
+  paint('#ffffff');
+  ctx.fillRect(0, 0, 128, 256);
+  const floors = 12;
+  const fh = 256 / floors;
+  for (let f = 0; f < floors; f++) {
+    const y = f * fh;
+    paint('#e2e2e2');
+    ctx.fillRect(0, y + fh - 2, 128, 2);
+    if (f === floors - 1) {
+      paint('#26313b');
+      ctx.fillRect(3, y + 3, 122, fh - 4);
+      paint('#9fb4c4', 1);
+      for (let k = 0; k < 6; k++) ctx.fillRect(6 + k * 20, y + 5, 15, fh - 9);
+      continue;
+    }
+    for (let k = 0; k < 6; k++) {
+      const lit = r();
+      paint(lit < 0.15 ? '#c9b98a' : lit < 0.55 ? '#3a4652' : '#56687a', lit < 0.45 ? 1 : 0);
+      ctx.fillRect(5 + k * 20, y + 4, 13, fh - 9);
+      paint('#d8d8d8');
+      ctx.fillRect(11 + k * 20, y + 4, 1, fh - 9);
+    }
+  }
+  paint('#5a5d61');
+  ctx.fillRect(0, 0, 8, 8);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Sets the fill: the day colour, or for the night map black, with lit windows warm
+ * (`lit` = the chance this window is lit, by its own random numbers so the layout matches the day map).
+ */
+function night(ctx: CanvasRenderingContext2D, glow: boolean): (color: string, lit?: number) => void {
+  let seed = 3;
+  const r = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  return (color, lit = 0) => {
+    if (!glow) ctx.fillStyle = color;
+    else ctx.fillStyle = lit > 0 && r() < lit ? (r() < 0.7 ? '#ffd08a' : '#fff1d0') : '#000000';
+  };
 }
 
 /** A unit box (base at 0) with its top mapped to the roof-tile corner of the facade texture. */
@@ -117,8 +172,11 @@ function facadeBox(): THREE.BufferGeometry {
   return geo;
 }
 
+/** `riviera`: pastel walls, shutters, balconies (Monaco); `downtown`: brick, stone and glass, taller. */
+export type FacadeStyle = 'riviera' | 'downtown';
+
 export class Riviera {
-  private readonly facades: { x: number; y: number; z0: number; z1: number; w: number; d: number; angle: number }[] = [];
+  private readonly facades: { x: number; y: number; z0: number; z1: number; w: number; d: number; angle: number; style: FacadeStyle }[] = [];
   /** Facade footprints (trees and stands keep out; facades themselves may touch). */
   private readonly lots: { x: number; y: number; r: number }[] = [];
   private readonly palms: { x: number; y: number; z: number; s: number; yaw: number; lean: number }[] = [];
@@ -131,8 +189,8 @@ export class Riviera {
     return false;
   }
 
-  /** Apartment blocks shoulder to shoulder just behind the barriers, uneven heights, pastel walls. */
-  addFacades(from: number, to: number, side: number, gap: number): void {
+  /** Blocks shoulder to shoulder just behind the barriers, uneven heights up to `tall` m. */
+  addFacades(from: number, to: number, side: number, gap: number, style: FacadeStyle = 'riviera', tall = 36): void {
     const k = this.k;
     const idx = k.range(from, to);
     let next = 0;
@@ -140,8 +198,8 @@ export class Riviera {
       if (j < next) continue;
       const s = k.ss[idx[j]];
       if (k.pitSide(s, side)) continue;
-      const w = 14 + k.rnd() * 12;
-      const d = 12 + k.rnd() * 8;
+      const w = style === 'downtown' ? 18 + k.rnd() * 16 : 14 + k.rnd() * 12;
+      const d = style === 'downtown' ? 16 + k.rnd() * 10 : 12 + k.rnd() * 8;
       const off = k.wall(s, side) + gap + d / 2;
       const p = at(s, side * off);
       const corner = (o: number, a: number) => at(s, side * (off + o), 0, a);
@@ -149,8 +207,8 @@ export class Riviera {
       if (!corners.every((c) => k.clear(c[0], c[2], 1.2) && !k.blocked(c[0], c[2], 1))) continue;
       // Built down the hillside to the land, up from the road.
       const ground = Math.min(k.groundAt(p[0], p[2]), s.z);
-      const h = 14 + k.rnd() * 22;
-      this.facades.push({ x: p[0], y: p[2], z0: ground - 4, z1: s.z + h, w, d, angle: Math.atan2(s.ty, s.tx) });
+      const h = Math.min(14, tall * 0.5) + k.rnd() * (tall - Math.min(14, tall * 0.5));
+      this.facades.push({ x: p[0], y: p[2], z0: ground - 4, z1: s.z + h, w, d, angle: Math.atan2(s.ty, s.tx), style });
       this.lots.push({ x: p[0], y: p[2], r: Math.max(w, d) * 0.55 });
       // The next block starts where this one ends (samples are 2 m apart).
       next = j + Math.ceil(w / 2);
@@ -360,23 +418,27 @@ export class Riviera {
   /** Make the instanced meshes (after every landmark has been added). */
   build(): void {
     const k = this.k;
-    if (this.facades.length > 0) {
+    for (const style of ['riviera', 'downtown'] as const) {
+      const list = this.facades.filter((f) => f.style === style);
+      if (list.length === 0) continue;
       const geo = facadeBox();
-      const tex = facadeTexture();
-      const mat = new THREE.MeshLambertMaterial({ map: tex, emissive: k.night ? '#ffd9a0' : '#000000', emissiveIntensity: 0.25 });
-      const mesh = new THREE.InstancedMesh(geo, mat, this.facades.length);
+      const tex = style === 'riviera' ? facadeTexture() : downtownTexture();
+      const glow = k.night ? (style === 'riviera' ? facadeTexture(true) : downtownTexture(true)) : null;
+      const mat = new THREE.MeshLambertMaterial({ map: tex, emissive: glow ? '#ffffff' : '#000000', emissiveMap: glow, emissiveIntensity: 0.9 });
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
       const m = new THREE.Matrix4();
       const qt = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
       const c = new THREE.Color();
-      this.facades.forEach((f, i) => {
+      const tints = style === 'riviera' ? PASTELS : DOWNTOWN;
+      list.forEach((f, i) => {
         qt.setFromAxisAngle(up, -f.angle);
         m.compose(new THREE.Vector3(f.x, f.z0, f.y), qt, new THREE.Vector3(f.w, f.z1 - f.z0, f.d));
         mesh.setMatrixAt(i, m);
-        mesh.setColorAt(i, c.set(PASTELS[Math.floor(k.rnd() * PASTELS.length)]));
+        mesh.setColorAt(i, c.set(tints[Math.floor(k.rnd() * tints.length)]));
       });
       mesh.computeBoundingSphere();
-      k.add(mesh, geo, tex, mat);
+      k.add(mesh, geo, tex, mat, ...(glow ? [glow] : []));
     }
     if (this.palms.length > 0) {
       const trunk = new THREE.CylinderGeometry(0.17, 0.32, 9, 6);
