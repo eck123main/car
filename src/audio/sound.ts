@@ -550,6 +550,13 @@ export class GameAudio {
     o.stop(ctx.currentTime + 0.4);
   }
 
+  /** A foam board or block smashed: a dull whump and a papery crackle (level 0-1). */
+  foam(level: number): void {
+    if (!this.ctx || this.muted) return;
+    this.noiseBurst(level * 0.5, 0.18, 'bandpass', 260, this.fxBus);
+    this.noiseBurst(level * 0.22, 0.12, 'highpass', 2500, this.fxBus, 0.02);
+  }
+
   private pops(): void {
     const n = 2 + Math.floor(Math.random() * 3);
     for (let i = 0; i < n; i++) this.noiseBurst(0.18, 0.04, 'bandpass', 700 + Math.random() * 600, this.engineBus, 0.05 + i * (0.06 + Math.random() * 0.08));

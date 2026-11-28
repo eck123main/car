@@ -12,6 +12,8 @@ import { drawDamage } from '../render/damage';
 import { skinLivery } from '../cosmetics/skins';
 import { drawCar } from '../render/drawCar';
 import { drawDebris } from '../render/debris';
+import { TrackProps } from '../render/trackProps';
+import { drawProps } from '../render/props';
 import { drawCarEffects, drawDrops, drawItemBoxes, drawItemSlot, drawRockets, drawSmoke, drawTether, rainbowColor } from '../render/items';
 import { ITEM_INFO, SMOKE_RADIUS } from '../sim/items';
 import { drawBigDelta, drawHud, drawRacerStatus, drawTiming, drawToasts, Minimap, type Toast } from '../render/hud';
@@ -321,7 +323,7 @@ export class GameScreen {
   private readonly ctx: CanvasRenderingContext2D;
   readonly controls: LocalControls;
   private readonly camera = new Camera();
-  private gfx: { track: Track; graphics: TrackGraphics; tiles: TileCache; minimap: Minimap } | null = null;
+  private gfx: { track: Track; graphics: TrackGraphics; tiles: TileCache; minimap: Minimap; props: TrackProps } | null = null;
   /** Pit crews, animated from each car's pit phase. */
   private readonly pitStops = new PitStops();
   private readonly toasts: Toast[] = [];
@@ -763,6 +765,7 @@ export class GameScreen {
       if (phase === 'qualifying' || phase === 'grid') {
         this.recorder = new ReplayRecorder();
         this.view3d?.clearRubber();
+        this.gfx?.props.reset();
         this.lastOrder = [];
         this.lastUpset.clear();
         this.tourTime = 0;
@@ -1066,7 +1069,7 @@ export class GameScreen {
     if (this.gfx?.track !== world.track) {
       // The track never changes during a session: draw it once into bitmap tiles.
       const graphics = new TrackGraphics(world.track, { scenery: true });
-      this.gfx = { track: world.track, graphics, tiles: new TileCache((c, view) => graphics.draw(c, view)), minimap: new Minimap(world.track) };
+      this.gfx = { track: world.track, graphics, tiles: new TileCache((c, view) => graphics.draw(c, view)), minimap: new Minimap(world.track), props: new TrackProps(world.track) };
       this.snapped = false;
     }
     if (this.replay) {
@@ -1094,10 +1097,26 @@ export class GameScreen {
     this.camera.follow(myPose.x, myPose.y, me.car.vx, me.car.vy, myPose.heading, dt);
     const session = this.driver.session();
     const sc = this.driver.safetyCar(alpha);
+    this.knockProps(world, poses, dt);
     if (this.view3d) this.render3d(this.view3d, world, me, own, poses, session, sc, dt);
     else this.renderWorld(world, me, poses, session, sc);
 
     this.drawHudLayer(world, me, own, poses, session, sc, dt);
+  }
+
+  /** Foam boards and blocks: cars on track (not ghosts) knock them flying. Looks only. */
+  private knockProps(world: RaceWorld, poses: ReadonlyMap<string, Pose>, dt: number): void {
+    const props = this.gfx?.props;
+    if (!props || this.paused) return;
+    // Qualifying ghosts only pass through each other: they still hit the boards.
+    const cars = world.racers
+      .filter((r) => !r.frozen && r.items.ghost <= 0 && r.pit.phase === 'out')
+      .map((r) => ({ ...poses.get(r.id)!, vx: r.car.vx, vy: r.car.vy }));
+    const hits = props.hits;
+    props.update(cars, dt);
+    // Heard when it's near the car the camera follows.
+    const me = poses.get(this.watching ?? this.driver.meId);
+    if (props.hits > hits && me && Math.hypot(props.lastHitX - me.x, props.lastHitY - me.y) < 60) gameAudio().foam(Math.min(1, 0.3 + props.lastHitSpeed / 70));
   }
 
   /** This frame's pit stops (crews, lights, smoke), for either view. */
@@ -1207,6 +1226,7 @@ export class GameScreen {
       this.tourTime = 0;
       view.setShot(null);
     }
+    if (this.gfx) view.showProps(this.gfx.props);
     view.showDebris(
       world.debris,
       (id) => {
@@ -1300,6 +1320,7 @@ export class GameScreen {
       drawItemBoxes(ctx, items, this.driver.now());
       drawDrops(ctx, items, this.driver.meId, this.driver.now());
     }
+    drawProps(ctx, gfx.props, this.camera.bounds(canvas.width, canvas.height, dpr));
     drawDebris(ctx, world.debris, world.racers, world.time);
     const ghosts = session?.phase === 'qualifying';
     // Time trial ghosts, under the real cars.

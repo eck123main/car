@@ -16,6 +16,8 @@ import { IdealLine3d } from './idealLine3d';
 import type { IdealLine } from '../sim/ai/idealLine';
 import type { PitScene } from '../render/pitStops';
 import { Scenery3d } from './scenery3d';
+import { Props3d } from './props3d';
+import type { TrackProps } from '../render/trackProps';
 import { Landmarks, lookOf, waterOf } from './landmarks';
 import { Terrain } from './terrain';
 import { HeadMotion, type Feel, type HeadPose } from './feel';
@@ -339,6 +341,7 @@ export class View3D {
   /** Party mode items, made the first time a frame has some. */
   private items: Items3d | null = null;
   private debris: Debris3d | null = null;
+  private props: Props3d | null = null;
   /** Pit boxes and crews, made the first time a frame has them. */
   private pit: Pit3d | null = null;
   /** The ideal line driving aid, made the first time it is switched on. */
@@ -347,6 +350,7 @@ export class View3D {
   private width = 1;
   private readonly track: Track;
   private readonly scenery: Scenery3d;
+  private readonly landmarks: Landmarks;
   private readonly sparks = new Sparks3d();
   private readonly tyreFx = new TyreFx3d();
   /** A camera that isn't on the car (podium, TV): our car is then drawn like any other. */
@@ -423,7 +427,7 @@ export class View3D {
     this.scene.add(new THREE.Mesh(outsideGeo, outsideMat));
     this.disposables.push(landGeo, landMat, outsideGeo, outsideMat);
 
-    const landmarks = new Landmarks(track, look, terrain, water);
+    const landmarks = (this.landmarks = new Landmarks(track, look, terrain, water));
     this.scene.add(landmarks.group);
     this.disposables.push(landmarks);
     const scenery = (this.scenery = new Scenery3d(track, solid, {
@@ -434,6 +438,7 @@ export class View3D {
       heightAt: (x, y) => this.heightAt(x, y),
       groundAt: (x, y) => terrain.heightAt(x, y),
       base: terrain.base,
+      night: look.night,
     }));
     this.marshals = new Marshals3d(track, {
       blocked: (x, y, margin) => landmarks.blocked(x, y, margin),
@@ -518,6 +523,15 @@ export class View3D {
       this.scene.add(this.debris.group);
     }
     this.debris.update(debris, liveryOf, time, dt, bodyOf);
+  }
+
+  /** The foam brake boards and chicane blocks, where they stand or fly (cars knock them over). */
+  showProps(props: TrackProps): void {
+    if (!this.props) {
+      this.props = new Props3d(props, (x, y, i) => this.heightAt(x, y, i));
+      this.scene.add(this.props.group);
+    }
+    this.props.update();
   }
 
   render(own: OwnCarView, others: CarView[], dt: number, safetyCar: SafetyCarView | null = null, items: ItemsFrame | null = null, pit: PitScene | null = null): void {
@@ -606,6 +620,7 @@ export class View3D {
     this.updateRain(own, [own, ...others], def.inside === true && !this.lookBack, dt);
     this.updateTyreFx([own, ...others], dt);
     this.marshals.update(this.trackFlag, this.chequered, this.time);
+    this.landmarks.update(this.time);
     this.updateLights(own, others);
     this.celebration?.update(dt, this.pixelScale());
     this.updateLife(own, others, dt);
@@ -948,6 +963,7 @@ export class View3D {
     this.safetyCar?.dispose();
     this.items?.dispose();
     this.debris?.dispose();
+    this.props?.dispose();
     this.pit?.dispose();
     this.cars.clear();
     for (const d of this.disposables) d.dispose();

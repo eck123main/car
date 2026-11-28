@@ -449,10 +449,13 @@ exactly the same as the top-down game. The 2D canvas stays on top and keeps the 
   **share of the lap** (0-1) and side: tunnel (Monaco), water with boats (Monaco harbour, Montreal
   basin, Albert Park lake), crossover (Suzuka: the later stretch rises 7.5 m over a bridge; cars
   and cameras follow the road height, `View3D.heightAt`), hotel over the track (Yas Marina), wheel
-  (Suzuka, Singapore Flyer), sphere (Las Vegas), flames (Baku's towers), sands (Marina Bay Sands),
+  (Suzuka, Singapore Flyer), sphere (Las Vegas: a live LED show in one shader, `sphereShow.ts`: an eye
+  that looks round and blinks, the Earth turning, a smiley, fireworks, 10 s each, facing the nearest track),
+  tower (COTA's observation tower with its red streamers), pagoda (Indianapolis), flames (Baku's towers), sands (Marina Bay Sands),
   walls (Baku's old city), strip (Las Vegas), stadium (Mexico's Foro Sol), sign (Wall of
   Champions), wallText (small words on the wall itself, in 2D in the run-off beside it: the joke at Suzuka's 130R). Big landmarks move further out until clear of every part of the track, and warn in
-  the console if there's no room. 31 circuits have a block; the rest look as before.
+  the console if there's no room. Every real circuit but Silverstone, Donington and the test track has a
+  block (Hockenheim's Motodrom is a stadium).
   Note: Monaco's start line and pits in the track file are at Casino Square, not on the real
   start straight (corners match the real lap from there).
 - **Party items** (`items3d.ts`, from the same `ItemView` / `ItemState` the 2D view draws): Mario Kart
@@ -608,7 +611,17 @@ Top-down 2D car physics that feels like an F1 car:
   tyre wins (softs only in races of ~5 laps), as a stop costs 15-27 s.
   **Host setting "Tyre wear"** (on by default); always off in races under 5 laps without a
   mandatory stop (`Session.tyreWear`).
-- **Brake boards** (100 / 50 m) are drawn before slow corners that follow a fast stretch.
+- **Brake boards** (150 / 100 / 50 m; 150 only after a long fast stretch) are drawn before slow corners that
+  follow a fast stretch. **They are foam and smashable** (`src/render/trackProps.ts`, looks only, never
+  physics): a car hitting one throws it tumbling ahead (lighter than the car, so faster), it bounces, slides
+  and lies flat, shedding foam crumbs; over 32 m/s a board snaps in two. Orange foam blocks sit at chicanes
+  (inside of the first apex, or in the escape road straight on where the inside has no room, like Monza).
+  Walls stop them. Marshals stand them back up 18 s later once no car is within 70 m; a new race resets them.
+  Each machine works it out from the cars it shows (`GameScreen.knockProps`, every car not ghosted by an
+  item, not in the pits; qualifying cars too). Drawn live in 2D (`drawProps`, no longer baked into the
+  tiles) and instanced in 3D (`props3d.ts`: one draw call per board number, one for blocks, one for crumbs;
+  the boards were two meshes each before). A soft foam whump (`GameAudio.foam`) near the followed car.
+  Tests: `trackProps.test.ts`.
 - **[OPEN]** Fuel load / car getting lighter over the race? (Probably skip at first.)
 - **ERS boost** button with a battery meter (see Controls).
 - **Auto ERS / Auto DRS** (Settings, off by default, `Settings.autoErs` / `autoDrs`, applied in
@@ -902,6 +915,15 @@ connect, and a "Controller connected" bar bottom centre while one is (`showBar`)
   the lap at full throttle (58-71%) is close to real F1, so straights were not stretched.
 - Rendering is simple: grey track, red/white kerbs, green grass, beige gravel, and the
   start/finish line, DRS zone markers and pit lane drawn plainly.
+- **Trackside in 3D** (`src/render3d/trackside3d.ts`, every circuit, built once): sponsor hoardings on the
+  wall faces (made-up brands, one atlas texture, lit at night), catch fences in front of every grandstand,
+  round gravel traps on the outside of corners and over the pit wall (alpha-tested wire, one mesh), sponsor
+  footbridges over the longest straights (one, two on laps over 4.5 km), TV camera towers on scaffolding at
+  corners, the paddock (race control tower, two rows of motorhomes in team colours), big screens with a live
+  timing page, and spectator car parks (instanced parked cars). Plain shapes go into the scenery's merged
+  mesh; the rest is 4 draw calls. Trees keep out of it all (`Trackside3d.blocked`). Measured with the boards
+  instanced: Silverstone/Monaco/Spa chase view 117-120 draw calls (was 122-129), +4-7% triangles, render CPU
+  ~1.3-1.4 ms a frame (same), +3 textures (~2 MB).
 - **Scenery** (`src/render/scenery.ts`, game only): grandstands with a crowd on the main
   straight and outside up to 4 big braking zones, pit garages, tyre walls, tree clumps and
   lighter grass patches. Static, built once per track (~0.1-0.2 s), drawn per visible cell,

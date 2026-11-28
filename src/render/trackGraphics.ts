@@ -1,3 +1,4 @@
+import { findBrakeBoards, type BrakeBoard } from './trackProps';
 import { KERB_WIDTH, PIT_LANE_INNER, PIT_LANE_WIDTH, PIT_WALL_OFFSET, type Track, type TrackSample } from '../track/track';
 import type { ViewBounds } from './camera';
 import { Scenery } from './scenery';
@@ -59,6 +60,8 @@ interface Chunk {
 }
 
 /** Pre-built Path2D shapes for a track, drawn in world metres. */
+export { findBrakeBoards, type BrakeBoard };
+
 export class TrackGraphics {
   private readonly chunks: Chunk[] = [];
   private readonly startLine: Path2D[] = [new Path2D(), new Path2D()];
@@ -95,7 +98,8 @@ export class TrackGraphics {
       this.chunks.push(buildChunk(part, track.pit?.side ?? 1));
     }
 
-    this.brakeBoards = findBrakeBoards(track);
+    // In the game the boards are drawn live (cars knock them flying: trackProps.ts).
+    this.brakeBoards = options.scenery ? [] : findBrakeBoards(track);
     if (track.pit) {
       const side = track.pit.side;
       for (const at of [track.pit.entry, track.pit.exit]) {
@@ -295,40 +299,6 @@ export class TrackGraphics {
   }
 
   static readonly backgroundColor = COLORS.outside;
-}
-
-export interface BrakeBoard {
-  x: number;
-  y: number;
-  label: string;
-  /** Direction of travel there (unit vector). */
-  tx: number;
-  ty: number;
-}
-
-/** Boards 100 m and 50 m before each slow corner that follows a fast stretch, on both sides. */
-export function findBrakeBoards(track: Track): BrakeBoard[] {
-  const ss = track.samples;
-  const n = ss.length;
-  const tight = (i: number) => Math.abs(ss[((i % n) + n) % n].curvature) >= 1 / 80;
-  const fast = (i: number) => Math.abs(ss[((i % n) + n) % n].curvature) < 1 / 150;
-  const boards: BrakeBoard[] = [];
-  for (let i = 0; i < n; i++) {
-    if (!tight(i) || tight(i - 1)) continue;
-    // Needs a fast approach (samples are 2 m apart).
-    let approach = true;
-    for (let j = 8; j <= 30; j++) if (!fast(i - j)) approach = false;
-    if (!approach) continue;
-    for (const dist of [100, 50]) {
-      const s = ss[(((i - dist / 2) % n) + n) % n];
-      for (const side of [1, -1]) {
-        if (track.onPitSide(s, side)) continue;
-        const off = (s.halfWidth + KERB_WIDTH + 2.5) * side;
-        boards.push({ x: s.x + s.nx * off, y: s.y + s.ny * off, label: String(dist), tx: s.tx, ty: s.ty });
-      }
-    }
-  }
-  return boards;
 }
 
 function merge(chunks: Chunk[], layer: 'runoff' | 'gravel' | 'asphalt' | 'pitLane'): Path2D {

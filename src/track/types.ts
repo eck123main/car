@@ -74,7 +74,11 @@ export type LandmarkType =
   /** Words painted on the wall at `at` (the Wall of Champions). */
   | 'sign'
   /** Small words painted straight on the wall at `at`, following its curve (in 2D, in the run-off beside it). */
-  | 'wallText';
+  | 'wallText'
+  /** Observation tower with red streamers fanning down to the ground (COTA), `size` = height. */
+  | 'tower'
+  /** Stacked glass floors under wide roofs (the Indianapolis Pagoda), `size` = height. */
+  | 'pagoda';
 
 export interface Landmark {
   type: LandmarkType;

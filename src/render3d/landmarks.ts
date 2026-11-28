@@ -3,6 +3,7 @@ import type { Track, TrackSample } from '../track/track';
 import type { Compass, Landmark, SceneryDef } from '../track/types';
 import type { Terrain } from './terrain';
 import { at, QuadBuilder } from './trackMesh';
+import { sphereShowMaterial } from './sphereShow';
 
 /**
  * What makes each real circuit recognisable in 3D, from the `scenery` block of its track file:
@@ -160,6 +161,8 @@ export class Landmarks {
   private readonly circles: { x: number; y: number; r: number }[] = [];
   private readonly buildings: { x: number; y: number; w: number; d: number; h: number; angle: number }[] = [];
   private readonly disposables: { dispose(): void }[] = [];
+  /** Animated LED screens (the Sphere). */
+  private readonly shows: THREE.ShaderMaterial[] = [];
 
   constructor(
     private readonly track: Track,
@@ -194,6 +197,11 @@ export class Landmarks {
 
   dispose(): void {
     for (const d of this.disposables) d.dispose();
+  }
+
+  /** Move the animations on (seconds since the view opened). */
+  update(time: number): void {
+    for (const m of this.shows) m.uniforms.time.value = time;
   }
 
   private mesh(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh {
@@ -267,6 +275,10 @@ export class Landmarks {
         return this.addSign(l.at ?? 0, side, l.text ?? '');
       case 'wallText':
         return this.addWallText(l.at ?? 0, side, l.text ?? '');
+      case 'tower':
+        return this.addTower(l.at ?? 0, side, l.gap ?? 60, l.size ?? 45);
+      case 'pagoda':
+        return this.addPagoda(l.at ?? 0, side, l.gap ?? 30, l.size ?? 40);
       // 'water' is drawn from waterOf; 'crossover' is in the track's heights; 'stadium' is built with the other stands (Scenery3d).
     }
   }
@@ -421,44 +433,70 @@ export class Landmarks {
     this.circles.push({ x: p[0], y: p[2], r: radius * 0.5 + 6 });
   }
 
+  /** An observation tower with red streamers fanning out from its top to the ground (COTA). */
+  private addTower(f: number, side: number, gap: number, height: number): void {
+    const s = this.sample(f);
+    const r = height * 0.45;
+    const p = this.spot(s, side, gap, r);
+    if (!p) return;
+    const g = this.terrain.heightAt(p[0], p[2]);
+    const pt = (dx: number, h: number, dz: number): [number, number, number] => [p[0] + dx, g + h, p[2] + dz];
+    const box = (w: number, h0: number, h1: number, c: string) =>
+      this.solid.box([pt(-w, h0, -w), pt(-w, h0, w), pt(w, h0, w), pt(w, h0, -w)], [pt(-w, h1, -w), pt(-w, h1, w), pt(w, h1, w), pt(w, h1, -w)], c);
+    box(1.6, -1, height, '#d9dde1');
+    box(5.5, height * 0.82, height * 0.86, '#3a3d42');
+    box(5.2, height * 0.86, height * 0.9, this.look.night ? '#9fd4ff' : '#4a6a86');
+    box(5.6, height * 0.9, height * 0.92, '#e8eaec');
+    // Streamers: from the top of the shaft down to a ring on the ground.
+    const n = 18;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const b = a + 0.06;
+      const top = height * 0.98;
+      this.solid.quad(pt(Math.cos(a) * 1.6, top, Math.sin(a) * 1.6), pt(Math.cos(b) * 1.6, top, Math.sin(b) * 1.6), pt(Math.cos(b + 0.03) * r, 0, Math.sin(b + 0.03) * r), pt(Math.cos(a) * r, 0, Math.sin(a) * r), '#c8102e');
+    }
+    this.circles.push({ x: p[0], y: p[2], r: r + 4 });
+  }
+
+  /** Stacked glass floors under wide white roofs, a mast on top (the Indianapolis Pagoda). */
+  private addPagoda(f: number, side: number, gap: number, height: number): void {
+    const s = this.sample(f);
+    const p = this.spot(s, side, gap, 12);
+    if (!p) return;
+    const g = this.terrain.heightAt(p[0], p[2]);
+    const floors = 9;
+    const fh = height / floors;
+    const cos = s.tx, sin = s.ty;
+    // Long side along the straight.
+    const pt = (a: number, h: number, o: number): [number, number, number] => [p[0] + cos * a + s.nx * o, g + h, p[2] + sin * a + s.ny * o];
+    const box = (la: number, lo: number, h0: number, h1: number, c: string) =>
+      this.solid.box([pt(-la, h0, -lo), pt(-la, h0, lo), pt(la, h0, lo), pt(la, h0, -lo)], [pt(-la, h1, -lo), pt(-la, h1, lo), pt(la, h1, lo), pt(la, h1, -lo)], c);
+    box(11, 8, -2, 0.2, '#b4b9be');
+    for (let k = 0; k < floors; k++) {
+      const shrink = 1 - k * 0.055;
+      const h0 = k * fh;
+      box(9 * shrink, 6 * shrink, h0, h0 + fh * 0.8, this.look.night ? '#ffe3a8' : '#3c5a74');
+      box(11 * shrink, 7.5 * shrink, h0 + fh * 0.8, h0 + fh, '#eef0f2');
+    }
+    box(0.2, 0.2, height, height + 10, '#9aa1a8');
+    this.circles.push({ x: p[0], y: p[2], r: 16 });
+  }
+
   /** A huge sphere covered in a glowing picture (the Las Vegas Sphere). */
   private addSphere(f: number, side: number, gap: number, radius: number): void {
     const s = this.sample(f);
     const p = this.spot(s, side, gap, radius);
     if (!p) return;
-    const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 128;
-    const ctx = c.getContext('2d')!;
-    const grad = ctx.createLinearGradient(0, 0, 256, 128);
-    grad.addColorStop(0, '#ff5fa2');
-    grad.addColorStop(0.5, '#ffb347');
-    grad.addColorStop(1, '#5b6cff');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 256, 128);
-    // A big eye, as it's often shown.
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(128, 64, 60, 34, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#2b6cff';
-    ctx.beginPath();
-    ctx.arc(128, 64, 24, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#05070c';
-    ctx.beginPath();
-    ctx.arc(128, 64, 11, 0, Math.PI * 2);
-    ctx.fill();
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const geo = new THREE.SphereGeometry(radius, 32, 18);
-    const mat = new THREE.MeshBasicMaterial({ map: tex });
+    const geo = new THREE.SphereGeometry(radius, 48, 24);
+    // The LED show, animated by update().
+    const mat = sphereShowMaterial();
+    this.shows.push(mat);
     const m = new THREE.Mesh(geo, mat);
     m.position.set(p[0], this.terrain.heightAt(p[0], p[2]) + radius * 0.85, p[2]);
-    // The picture faces the track.
-    m.rotation.y = Math.atan2(-side * s.nx, -side * s.ny) - Math.PI / 2;
+    // The show (u = 0.5 of the sphere, its local +x) faces the nearest bit of track.
+    m.rotation.y = Math.atan2(-(s.y - p[2]), s.x - p[0]);
     this.group.add(m);
-    this.disposables.push(tex, geo, mat);
+    this.disposables.push(geo, mat);
     this.circles.push({ x: p[0], y: p[2], r: radius + 4 });
   }
 

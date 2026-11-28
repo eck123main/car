@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import type { Track, TrackSample } from '../track/track';
-import { findBrakeBoards } from '../render/trackGraphics';
 import { at, QuadBuilder } from './trackMesh';
+import { Trackside3d } from './trackside3d';
 
 /**
  * Static 3D scenery, built once per track: trees (instanced, so thousands of them are a
- * couple of draw calls), grandstands with a crowd, pit garages, brake boards, the start
+ * couple of draw calls), grandstands with a crowd, pit garages, the start
  * gantry and hills on the horizon. Everything stays clear of the walls of every part of the
  * track. Nothing moves.
  */
@@ -46,6 +46,8 @@ export interface SceneryOptions {
   /** Height of the land (trees stand on it), and its average (the horizon hills). */
   groundAt?: (x: number, y: number) => number;
   base?: number;
+  /** Night race: lit hoardings, windows and screens. */
+  night?: boolean;
 }
 
 const LAMP_ON = '#ff1a1a';
@@ -59,6 +61,9 @@ export class Scenery3d {
   /** One material per column of start lights, so they light up one by one. */
   private readonly lamps: THREE.MeshBasicMaterial[] = [];
   private lit = -1;
+  /** Samples with a grandstand behind the wall (they get a catch fence). */
+  private readonly standSamples: { i: number; side: 1 | -1 }[] = [];
+  private trackside: Trackside3d | null = null;
 
   constructor(
     private readonly track: Track,
@@ -72,15 +77,24 @@ export class Scenery3d {
     this.addMainStands();
     this.addCornerStands();
     this.addGantry();
+    this.trackside = new Trackside3d({
+      track,
+      solid: this.solid,
+      rnd: this.rnd,
+      night: !!opts.night,
+      clear: (x, y, margin) => this.clear(x, y, margin),
+      groundAt: (x, y) => opts.groundAt?.(x, y) ?? 0,
+      stands: this.standSamples,
+    });
+    this.group.add(this.trackside.group);
     if (!this.solid.empty) this.group.add(new THREE.Mesh(this.solid.build(), material));
     this.addTrees();
-    this.addBoards();
     this.addHills();
   }
 
   /** At least `margin` metres beyond the walls of whichever part of the track is nearest. */
   private clear(x: number, y: number, margin: number): boolean {
-    if (this.opts.blocked(x, y, margin)) return false;
+    if (this.opts.blocked(x, y, margin) || this.trackside?.blocked(x, y, margin)) return false;
     const hit = this.track.query(x, y);
     if (!hit) return true;
     const wall = hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL;
@@ -123,6 +137,7 @@ export class Scenery3d {
       const b = this.sample(i + 1);
       if (!ok(a) || !ok(b)) continue;
       built++;
+      this.standSamples.push({ i: ((i % this.ss.length) + this.ss.length) % this.ss.length, side });
       const ba = this.wall(a, side) + STAND_GAP;
       const bb = this.wall(b, side) + STAND_GAP;
       const q = this.solid;
@@ -257,6 +272,7 @@ export class Scenery3d {
 
   dispose(): void {
     for (const m of this.lamps) m.dispose();
+    this.trackside?.dispose();
   }
 
   private addTrees(): void {
@@ -302,48 +318,6 @@ export class Scenery3d {
     place(pine, pines, (t) => c.setHSL(0.3 + t * 0.06, 0.45, 0.2 + t * 0.08));
     place(round, rounds, (t) => c.setHSL(0.22 + t * 0.08, 0.45, 0.26 + t * 0.1));
     place(trunk, spots, () => c.set('#5a4030'));
-  }
-
-  /** 100 / 50 m boards before the big braking zones, facing the drivers. */
-  private addBoards(): void {
-    const boards = findBrakeBoards(this.track);
-    if (boards.length === 0) return;
-    const textures = new Map<string, THREE.Material>();
-    const face = (label: string) => {
-      let mat = textures.get(label);
-      if (mat) return mat;
-      const canvas = document.createElement('canvas');
-      canvas.width = 128;
-      canvas.height = 96;
-      const ctx = canvas.getContext('2d')!;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, 128, 96);
-      ctx.strokeStyle = '#111';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(4, 4, 120, 88);
-      ctx.fillStyle = '#111';
-      ctx.font = 'bold 60px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, 64, 52);
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      mat = new THREE.MeshBasicMaterial({ map: tex });
-      textures.set(label, mat);
-      return mat;
-    };
-    const plane = new THREE.PlaneGeometry(2, 1.5);
-    const postGeo = new THREE.BoxGeometry(0.15, 1.3, 0.15);
-    const postMat = new THREE.MeshLambertMaterial({ color: '#777' });
-    for (const b of boards) {
-      const board = new THREE.Mesh(plane, face(b.label));
-      const lift = this.opts.heightAt?.(b.x, b.y) ?? 0;
-      board.position.set(b.x, 2 + lift, b.y);
-      board.rotation.y = Math.atan2(-b.tx, -b.ty);
-      const post = new THREE.Mesh(postGeo, postMat);
-      post.position.set(b.x, 0.65 + lift, b.y);
-      this.group.add(board, post);
-    }
   }
 
   /** Low hills on the horizon, out past the fog (so not fogged away). */
