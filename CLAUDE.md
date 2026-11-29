@@ -409,7 +409,7 @@ exactly the same as the top-down game. The 2D canvas stays on top and keeps the 
   without the halo (its centre bar blocks the view), T-cam above the airbox, nose cam, front-wing
   cam, rear-wing cam, chase cam, far chase cam.
 - **Cockpit kit** (`src/render3d/cockpitKit.ts`, shared by every car): each steering wheel is one rounded
-  vertex-coloured mesh (F1: shaped body, rubber grips, buttons and rotaries; GT: suede rim, carbon plate, lit
+  vertex-coloured mesh (F1: shaped body, rubber grips, buttons and rotaries, clutch paddles and the quick-release hub, plus one see-through plane of printed labels like the real wheels, `f1WheelLabels`: ERS, RADIO, PIT, N, OK, DRS, MARK, BOX, the dials' names and position ticks; the display is boxed with a DRS tile, KPH and a labelled ERS bar; GT: suede rim, carbon plate, lit
   buttons), gloves with rounded fingers, blade paddles, and a **carbon weave** on everything painted `CARBON`
   (`carbonWeave`: a shader tweak on the body materials, fades out with distance, no extra draw calls). Switch
   panels are labelled textures (`switchPanel`: GT3/drift on the console, Hypercar left of the wheel); the F1

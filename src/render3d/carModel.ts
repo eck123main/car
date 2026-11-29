@@ -4,7 +4,7 @@ import type { Livery } from '../render/livery';
 import { engineRpm, gearFor } from '../audio/sound';
 import { COMPOUNDS, type Compound } from '../sim/tyres';
 import { QuadBuilder } from './trackMesh';
-import { CARBON, carbonWeave, f1WheelGeometry, gloveGeometries, gtWheelGeometry, handbrakeGeometry } from './cockpitKit';
+import { CARBON, carbonWeave, f1WheelGeometry, f1WheelLabels, gloveGeometries, gtWheelGeometry, handbrakeGeometry } from './cockpitKit';
 
 /**
  * A low-poly F1 car. Local frame: x forward (centre of the car at 0, nose at +2.8), z to the
@@ -848,6 +848,12 @@ export class SteeringWheel {
     const wheelMat = carbonWeave(new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.disposables.push(wheelGeo, wheelMat);
     inner.add(new THREE.Mesh(wheelGeo, wheelMat));
+    if (cockpit.style !== 'gt') {
+      // The names printed round the buttons and dials.
+      const labels = f1WheelLabels();
+      this.disposables.push(labels);
+      inner.add(labels.mesh);
+    }
     if (cockpit.handbrake) this.buildHandbrake(cockpit.handbrake, wheelMat);
     this.canvas.width = 256;
     this.canvas.height = 128;
@@ -1086,25 +1092,40 @@ export class SteeringWheel {
       tag('ABS', '3', 46, '#4dd2ff');
       tag('MAP', '1', 86, '#c9ccd1');
     } else {
-      // DRS light (left), ERS bar (bottom).
-      c.fillStyle = info.drsOpen ? DRS_GREEN : info.drsAvailable ? '#ffd400' : '#2a2b30';
-      c.fillRect(6, 8, 18, 18);
-      c.fillStyle = '#2a2b30';
-      c.fillRect(8, 50, 112, 8);
+      // Boxed like a real F1 display: the gear's box in the middle, a DRS tile (left), the ERS
+      // bar along the bottom with its charge.
+      c.strokeStyle = '#2a2d34';
+      c.lineWidth = 1;
+      c.strokeRect(44.5, 2.5, 39, 34);
+      c.strokeRect(2.5, 32.5, 123, 14);
+      c.fillStyle = info.drsOpen ? DRS_GREEN : info.drsAvailable ? '#ffd400' : '#22242a';
+      c.fillRect(5, 7, 30, 16);
+      c.fillStyle = info.drsOpen || info.drsAvailable ? '#050608' : '#5b5f68';
+      c.font = 'bold 10px system-ui, sans-serif';
+      c.fillText('DRS', 20, 15.5);
+      c.fillStyle = '#8b9099';
+      c.font = 'bold 7px system-ui, sans-serif';
+      c.fillText('KPH', 104, 29);
+      c.fillStyle = '#22242a';
+      c.fillRect(8, 50, 112, 10);
       c.fillStyle = info.ersActive ? '#ffd400' : '#4dd2ff';
-      c.fillRect(8, 50, 112 * info.ers, 8);
+      c.fillRect(8, 50, 112 * info.ers, 10);
+      c.fillStyle = info.ers > 0.2 ? '#050608' : '#d8dade';
+      c.textAlign = 'left';
+      c.fillText(`ERS ${Math.round(info.ers * 100)}%`, 11, 55.5);
+      c.textAlign = 'center';
     }
     // Tyre and wear (left), gap to the best lap (right).
     c.font = 'bold 11px system-ui, sans-serif';
     if (info.tyre) {
       c.textAlign = 'left';
       c.fillStyle = wear >= 70 ? '#ff5a4d' : '#d8dade';
-      c.fillText(`${info.tyre} ${wear}%`, 6, 42);
+      c.fillText(`${info.tyre} ${wear}%`, 6, 40);
     }
     if (delta !== null) {
       c.textAlign = 'right';
       c.fillStyle = delta <= 0 ? '#3ce06a' : '#ff5a4d';
-      c.fillText(`${delta <= 0 ? '-' : '+'}${Math.abs(delta).toFixed(1)}`, 122, 42);
+      c.fillText(`${delta <= 0 ? '-' : '+'}${Math.abs(delta).toFixed(1)}`, 122, 40);
     }
     // A message takes over the top of the display.
     if (info.message) {

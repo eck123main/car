@@ -98,10 +98,17 @@ export function f1WheelGeometry(trim: string): THREE.BufferGeometry {
   for (const side of [-1, 1]) {
     parts.push(colored(new THREE.CapsuleGeometry(0.027, 0.1, 3, 8).translate(0.008, -0.012, side * 0.155), '#0e0e0f'));
   }
-  // Strip along the top in the car's colour.
-  parts.push(colored(new THREE.BoxGeometry(0.03, 0.008, 0.2).translate(-0.004, 0.073, 0), trim));
+  // A thin edge along the top in the car's colour.
+  parts.push(colored(new THREE.BoxGeometry(0.01, 0.006, 0.19).translate(-0.017, 0.074, 0), trim));
+  // Clutch paddles: the lower pair behind the grips, carbon, longer than the shift paddles.
+  for (const side of [-1, 1]) {
+    parts.push(colored(new THREE.BoxGeometry(0.005, 0.03, 0.075).translate(0.06, -0.045, side * 0.098), '#2a2b30'));
+  }
+  // The quick-release hub behind the wheel, onto the column.
+  parts.push(colored(new THREE.CylinderGeometry(0.028, 0.034, 0.03, 12).rotateZ(Math.PI / 2).translate(0.05, 0, 0), '#3a3b40'));
   // Buttons round the display: two rows each side, in their own colours with a dark bezel.
-  const buttons = ['#e8262b', '#2f6dff', '#27b34a', '#ffcf1f', '#f2f2f2', '#ff7a1a', '#b05cff', '#4dd2ff'];
+  // In the order of F1_LABELS' places: RADIO, ERS, PIT, N | OK, DRS, MARK, BOX.
+  const buttons = ['#e8262b', '#2f6dff', '#ffcf1f', '#f2f2f2', '#c9ccd1', '#27b34a', '#b05cff', '#ff7a1a'];
   let k = 0;
   for (const side of [-1, 1]) {
     for (const [y, z] of [[0.048, 0.085], [0.048, 0.115], [-0.035, 0.085], [-0.035, 0.115]]) {
@@ -115,6 +122,73 @@ export function f1WheelGeometry(trim: string): THREE.BufferGeometry {
     parts.push(colored(new THREE.BoxGeometry(0.003, 0.011, 0.002).translate(-0.032, -0.053, z), '#f2f2f2'));
   }
   return merge(parts);
+}
+
+/** What's printed on an F1 wheel's face round each button and dial (same places as in f1WheelGeometry). */
+const F1_LABELS: { y: number; z: number; text: string; color?: string }[] = [
+  { y: 0.048, z: -0.115, text: 'ERS', color: '#6f9bff' },
+  { y: 0.048, z: -0.085, text: 'RADIO' },
+  { y: -0.035, z: -0.085, text: 'PIT', color: '#ffcf1f' },
+  { y: -0.035, z: -0.115, text: 'N' },
+  { y: 0.048, z: 0.085, text: 'OK' },
+  { y: 0.048, z: 0.115, text: 'DRS', color: '#27d35a' },
+  { y: -0.035, z: 0.085, text: 'MARK' },
+  { y: -0.035, z: 0.115, text: 'BOX', color: '#ff7a1a' },
+];
+const F1_DIALS: { z: number; text: string }[] = [
+  { z: -0.06, text: 'B-BAL' },
+  { z: -0.02, text: 'DIFF' },
+  { z: 0.02, text: 'ENG' },
+  { z: 0.06, text: 'STRAT' },
+];
+/** The face the labels are printed on: across (z) and up (y), metres. */
+const FACE = { z0: -0.17, z1: 0.17, y0: -0.095, y1: 0.075 };
+
+/**
+ * The labels printed on an F1 wheel's face (white and coloured letters round the buttons, names
+ * and position ticks round the dials), as a see-through plane just in front of the carbon.
+ */
+export function f1WheelLabels(): { mesh: THREE.Mesh; dispose(): void } {
+  const W = 1024, H = Math.round((W * (FACE.y1 - FACE.y0)) / (FACE.z1 - FACE.z0));
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+  const u = (z: number) => ((z - FACE.z0) / (FACE.z1 - FACE.z0)) * W;
+  const v = (y: number) => ((FACE.y1 - y) / (FACE.y1 - FACE.y0)) * H;
+  const px = W / (FACE.z1 - FACE.z0);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const l of F1_LABELS) {
+    ctx.font = `bold ${Math.round(0.0075 * px)}px system-ui, sans-serif`;
+    ctx.fillStyle = l.color ?? '#e9eaec';
+    // Above the top row, below the bottom row.
+    ctx.fillText(l.text, u(l.z), v(l.y + (l.y > 0 ? 0.017 : -0.017)));
+  }
+  for (const d of F1_DIALS) {
+    ctx.font = `bold ${Math.round(0.0062 * px)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#e9eaec';
+    ctx.fillText(d.text, u(d.z), v(-0.0845));
+    // Position ticks round the top of the dial.
+    const cx = u(d.z), cy = v(-0.058), r = 0.016 * px;
+    for (let k = 0; k < 9; k++) {
+      const a = Math.PI * (1.2 + (k / 8) * 0.6);
+      ctx.fillStyle = k === 4 ? '#ffcf1f' : '#c9cbd0';
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 0.0011 * px, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const geo = new THREE.PlaneGeometry(FACE.z1 - FACE.z0, FACE.y1 - FACE.y0);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const mesh = new THREE.Mesh(geo, mat);
+  // Facing the driver (back along -x), on the face of the wheel.
+  mesh.rotation.y = -Math.PI / 2;
+  mesh.position.set(-0.0205, (FACE.y0 + FACE.y1) / 2, (FACE.z0 + FACE.z1) / 2);
+  return { mesh, dispose: () => [tex, geo, mat].forEach((d) => d.dispose()) };
 }
 
 /**
