@@ -14,8 +14,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Track } from '../src/track/track';
 import { TRACKS } from '../src/tracks';
 
-/** Overpass servers, tried in turn when one fails (the main one is often busy). */
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+/** Overpass servers, tried in turn when one fails (the main one is often busy); OVERPASS_URL goes first. */
+const OVERPASS = [...(process.env.OVERPASS_URL ? [process.env.OVERPASS_URL] : []), 'https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 
 /** Rough centres [lat, lon]; streets = match the roads too, not just raceways. */
 const ROUGH: Record<string, { at: [number, number]; streets?: boolean }> = {

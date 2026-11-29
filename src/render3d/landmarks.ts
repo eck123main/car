@@ -7,6 +7,7 @@ import { sphereShowMaterial } from './sphereShow';
 import { Riviera, type RivieraKit } from './riviera';
 import { Countryside } from './countryside';
 import { Venues } from './venues';
+import { buildRuins } from './ruins3d';
 import type { TreeMap } from '../track/treeMap';
 
 /**
@@ -241,6 +242,7 @@ export class Landmarks {
     for (const sea of water.seas) this.addSea(sea);
     if (water.lakes) this.addLakes(water.lakes);
     // Landmarks first, so the boats keep out of what's built over the water (a pool).
+    if (def?.ruins) buildRuins(def.ruins, track, this.solid, (x, y) => terrain.heightAt(x, y), (x, y, r) => this.circles.push({ x, y, r }));
     for (const l of def?.landmarks ?? []) this.add(l);
     for (const band of water.bands) this.addWater(band);
     this.riviera.build();

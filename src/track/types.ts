@@ -55,9 +55,17 @@ export interface SceneryDef {
    * degrees clockwise from north, as 1000 x the tangent of the angle. Without it, made-up hills.
    */
   horizon?: number[];
+  /** Old track beside the circuit, from OpenStreetMap (Monza's banked oval, scripts/osm-ruins.ts). */
+  ruins?: RuinRun[];
   /** What trees grow there (the region's mix); default from `land`. */
   flora?: Flora;
   landmarks?: Landmark[];
+}
+
+/** A stretch of old track in game coordinates; `bridge` where it crosses over the circuit. */
+export interface RuinRun {
+  pts: [number, number][];
+  bridge: boolean;
 }
 
 export type Flora = 'temperate' | 'alpine' | 'boreal' | 'pine' | 'dunes' | 'mediterranean' | 'desert' | 'semiarid' | 'eucalyptus' | 'tropical' | 'eastasia';

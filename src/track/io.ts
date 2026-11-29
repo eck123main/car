@@ -1,4 +1,4 @@
-import type { Landmark, LandmarkType, SceneryDef, TrackDef } from './types';
+import type { Landmark, LandmarkType, RuinRun, SceneryDef, TrackDef } from './types';
 
 type Pt = [number, number];
 
@@ -52,6 +52,17 @@ const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 const LANDMARKS: LandmarkType[] = ['tunnel', 'water', 'crossover', 'hotel', 'wheel', 'sphere', 'flames', 'sands', 'walls', 'strip', 'stadium', 'sign', 'wallText', 'tower', 'pagoda', 'facades', 'casino', 'rock', 'pool', 'palms', 'village', 'turbines', 'castle', 'arena', 'dome', 'roof'];
 
 /** The 3D look of a track. Anything not understood is left out (it's only scenery). */
+function ruinsOf(list: unknown[]): RuinRun[] | undefined {
+  const out: RuinRun[] = [];
+  for (const r of list) {
+    const o = r as { pts?: unknown; bridge?: unknown };
+    if (!Array.isArray(o?.pts)) continue;
+    const pts = o.pts.filter((p): p is [number, number] => Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'number' && Number.isFinite(p[0] + p[1]));
+    if (pts.length >= 2) out.push({ pts, bridge: o.bridge === true });
+  }
+  return out.length ? out : undefined;
+}
+
 function downtownOf(v: unknown): SceneryDef['downtown'] {
   const o = v as Record<string, unknown> | null;
   if (typeof o !== 'object' || o === null) return undefined;
@@ -71,6 +82,7 @@ function parseScenery(data: unknown): SceneryDef | null {
     sea: pick(d.sea, COMPASS),
     city: d.city === true ? true : pick(d.city, COMPASS),
     downtown: downtownOf(d.downtown),
+    ruins: Array.isArray(d.ruins) ? ruinsOf(d.ruins) : undefined,
     horizon: Array.isArray(d.horizon) && d.horizon.length >= 4 && d.horizon.every((v) => typeof v === 'number' && Number.isFinite(v)) ? (d.horizon as number[]).map((v) => Math.min(800, Math.max(0, v))) : undefined,
     flora: pick(d.flora, ['temperate', 'alpine', 'boreal', 'pine', 'dunes', 'mediterranean', 'desert', 'semiarid', 'eucalyptus', 'tropical', 'eastasia'] as const),
   };
