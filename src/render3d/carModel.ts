@@ -133,9 +133,10 @@ function f1CockpitGeometry(l: Livery): THREE.BufferGeometry {
   for (const side of [-1, 1]) tbox(q, -0.78, 0.2, 0.03, 0.03, 0.635, 0.66, 0.635, 0.66, '#0c0c0e', side * 0.34);
   tbox(q, 0.18, 0.22, 0.7, 0.7, 0.62, 0.66, 0.62, 0.66, '#0c0c0e');
   // The bulkhead ahead of the driver's legs, a fire switch on it, the pedal box cover.
-  tbox(q, 0.2, 0.26, 0.5, 0.5, 0.15, 0.6, 0.15, 0.6, CARBON);
-  tbox(q, 0.185, 0.2, 0.06, 0.06, 0.48, 0.54, 0.48, 0.54, '#f2f2f2', 0.17);
-  tbox(q, 0.175, 0.19, 0.04, 0.04, 0.49, 0.53, 0.49, 0.53, '#e8262b', 0.17);
+  // 1 cm proud of the monocoque's back face (x 0.2): in the same plane they flickered.
+  tbox(q, 0.19, 0.26, 0.5, 0.5, 0.15, 0.6, 0.15, 0.6, CARBON);
+  tbox(q, 0.175, 0.19, 0.06, 0.06, 0.48, 0.54, 0.48, 0.54, '#f2f2f2', 0.17);
+  tbox(q, 0.165, 0.18, 0.04, 0.04, 0.49, 0.53, 0.49, 0.53, '#e8262b', 0.17);
   tbox(q, 0.26, 0.9, 0.3, 0.3, 0.12, 0.3, 0.12, 0.36, l.wings);
   // Harness straps over the shoulders, to the buckle on the chest.
   for (const side of [-1, 1]) {
