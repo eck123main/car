@@ -438,6 +438,7 @@ export class View3D {
       blocked: (x, y, margin) => landmarks.blocked(x, y, margin),
       hills: hillColor(track.scenery),
       alps: track.scenery?.alps,
+      horizon: track.scenery?.horizon,
       heightAt: (x, y) => this.heightAt(x, y),
       groundAt: (x, y) => terrain.heightAt(x, y),
       base: terrain.base,

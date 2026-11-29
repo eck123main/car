@@ -44,6 +44,8 @@ export interface SceneryOptions {
   /** Colour of the hills on the horizon, and whether they're mountains (the Alps). */
   hills: string;
   alps?: boolean;
+  /** The real skyline round the circuit (`SceneryDef.horizon`). */
+  horizon?: number[];
   /** Height of the road near a point (boards on a bridge ramp stand up with it). */
   heightAt?: (x: number, y: number) => number;
   /** Height of the land (trees stand on it), and its average (the horizon hills). */
@@ -357,6 +359,7 @@ export class Scenery3d {
 
   /** Low hills on the horizon, out past the fog (so not fogged away). */
   private addHills(): void {
+    if (this.opts.horizon) return this.addSkyline(this.opts.horizon);
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const s of this.ss) {
       minX = Math.min(minX, s.x);
@@ -382,6 +385,72 @@ export class Scenery3d {
       mesh.setMatrixAt(k, m);
       mesh.setColorAt(k, c.set(this.opts.hills).offsetHSL(this.rnd() * 0.06 - 0.03, 0, this.rnd() * 0.08 - 0.04));
     }
+    mesh.frustumCulled = false;
+    this.group.add(mesh);
+  }
+
+  /**
+   * The real skyline: a ring of land past the fog whose top rises as high above the horizon, seen
+   * from the middle of the circuit, as the real land does in each direction (so the angles, not
+   * the heights, match). Jagged by a little noise; nothing where the land is flat or the sea.
+   */
+  private addSkyline(horizon: number[]): void {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const s of this.ss) {
+      minX = Math.min(minX, s.x);
+      maxX = Math.max(maxX, s.x);
+      minY = Math.min(minY, s.y);
+      maxY = Math.max(maxY, s.y);
+    }
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    const radius = Math.hypot(maxX - minX, maxY - minY) / 2 + 1100;
+    const base = (this.opts.base ?? 0) - 5;
+    const n = horizon.length;
+    const SEG = 180;
+    const tan = (b: number) => {
+      // Bearing (radians clockwise from north) to the skyline, smoothly between the samples.
+      const f = (((b / (Math.PI * 2)) * n) % n + n) % n;
+      const i = Math.floor(f), t = f - i;
+      const p = (k: number) => horizon[((k % n) + n) % n] / 1000;
+      const a = p(i - 1), b0 = p(i), b1 = p(i + 1), c = p(i + 2);
+      // Catmull-Rom, never below zero.
+      return Math.max(0, b0 + 0.5 * t * (b1 - a + t * (2 * a - 5 * b0 + 4 * b1 - c + t * (3 * (b0 - b1) + c - a))));
+    };
+    const pos: number[] = [];
+    const col: number[] = [];
+    const lo = new THREE.Color(this.opts.hills);
+    const hi = new THREE.Color(this.opts.hills).lerp(new THREE.Color(this.opts.night ? '#2a3550' : '#a9bccb'), 0.45);
+    const c = new THREE.Color();
+    let prev: [number, number, number, number] | null = null;
+    for (let k = 0; k <= SEG; k++) {
+      const b = (k / SEG) * Math.PI * 2;
+      const jag = 1 + (this.rnd() - 0.5) * 0.18;
+      const h = tan(b) * radius * jag;
+      // Game north is -y.
+      const x = cx + Math.sin(b) * radius, z = cy - Math.cos(b) * radius;
+      const cur: [number, number, number, number] = [x, z, h, b];
+      if (prev && (prev[2] > 2 || h > 2)) {
+        const top = (p: [number, number, number, number]) => [p[0], base + p[2], p[1]];
+        const bot = (p: [number, number, number, number]) => [p[0], base, p[1]];
+        const tri = [bot(prev), top(prev), top(cur), bot(prev), top(cur), bot(cur)];
+        const shade = [0, 1, 1, 0, 1, 0];
+        const hs = [prev[2], prev[2], h, prev[2], h, h];
+        tri.forEach((v, i) => {
+          pos.push(...v);
+          // Lighter and bluer the higher it rises (further away).
+          c.copy(lo).lerp(hi, shade[i] * Math.min(1, hs[i] / 400));
+          col.push(c.r, c.g, c.b);
+        });
+      }
+      prev = cur;
+    }
+    if (pos.length === 0) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    this.treeDisposables.push(geo, mat);
     mesh.frustumCulled = false;
     this.group.add(mesh);
   }

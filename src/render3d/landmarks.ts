@@ -6,6 +6,7 @@ import { at, QuadBuilder } from './trackMesh';
 import { sphereShowMaterial } from './sphereShow';
 import { Riviera, type RivieraKit } from './riviera';
 import { Countryside } from './countryside';
+import { Venues } from './venues';
 import type { TreeMap } from '../track/treeMap';
 
 /**
@@ -194,12 +195,14 @@ export class Landmarks {
   private readonly rnd: () => number;
   /** Footprints kept free of trees and stands: circles, and water. */
   private readonly circles: { x: number; y: number; r: number }[] = [];
-  private readonly buildings: { x: number; y: number; w: number; d: number; h: number; angle: number }[] = [];
+  private readonly buildings: { x: number; y: number; w: number; d: number; h: number; angle: number; far?: boolean }[] = [];
   private readonly disposables: { dispose(): void }[] = [];
   /** Street-circuit landmarks (Monaco): facades, casino, rock, pool, palms. */
   private readonly riviera: Riviera;
   /** Country landmarks: villages, wind turbines, castles. */
   private readonly country: Countryside;
+  /** Real buildings by the track: stadium, dome, theme-park roof. */
+  private readonly venues: Venues;
   /** Animated LED screens (the Sphere). */
   private readonly shows: THREE.ShaderMaterial[] = [];
 
@@ -234,6 +237,7 @@ export class Landmarks {
     };
     this.riviera = new Riviera(kit);
     this.country = new Countryside(kit);
+    this.venues = new Venues(kit);
     for (const sea of water.seas) this.addSea(sea);
     if (water.lakes) this.addLakes(water.lakes);
     // Landmarks first, so the boats keep out of what's built over the water (a pool).
@@ -241,7 +245,8 @@ export class Landmarks {
     for (const band of water.bands) this.addWater(band);
     this.riviera.build();
     this.country.build();
-    if (def?.city) this.addCity();
+    if (def?.city) this.addCity(def.city === true ? null : def.city);
+    if (def?.downtown) this.addDowntown(def.downtown);
     if (def?.mountain) this.addMountain(def.mountain);
     if (this.ss.some((s) => s.deck)) this.addBridgePillars();
     if (look.night) this.addFloodlights();
@@ -363,6 +368,12 @@ export class Landmarks {
         return this.country.addTurbines(l.from ?? 0, l.to ?? 0, side, l.gap ?? 150, l.size ?? 60);
       case 'castle':
         return this.country.addCastle(l.at ?? 0, side, l.gap ?? 80, l.size ?? 50);
+      case 'arena':
+        return this.venues.addArena(l.at ?? 0, side, l.gap ?? 20, l.size ?? 65);
+      case 'dome':
+        return this.venues.addDome(l.at ?? 0, side, l.gap ?? 40, l.size ?? 26);
+      case 'roof':
+        return this.venues.addRoof(l.at ?? 0, side, l.gap ?? 60, l.size ?? 110);
       case 'palms':
         return this.riviera.addPalms(l.from ?? 0, l.to ?? 0, side, l.gap ?? 2.5);
       // 'water' is drawn from waterOf; 'crossover' is in the track's heights; 'stadium' is built with the other stands (Scenery3d).
@@ -795,12 +806,27 @@ export class Landmarks {
     }
   }
 
-  /** Tall city buildings in a ring outside the circuit. */
-  private addCity(): void {
+  /**
+   * Tall city buildings: in a ring outside the circuit, or (`dir`) a downtown that way, beyond the
+   * furthest bit of track on that side, tallest in the middle.
+   */
+  private addCity(dir: Compass | null): void {
     let cx = 0, cy = 0;
     for (const s of this.ss) {
       cx += s.x / this.n;
       cy += s.y / this.n;
+    }
+    if (dir) {
+      const [dx, dy] = COMPASS_DIR[dir];
+      let edge = 0;
+      for (const s of this.ss) edge = Math.max(edge, (s.x - cx) * dx + (s.y - cy) * dy);
+      for (let k = 0; k < 120; k++) {
+        const along = edge + 120 + this.rnd() * 520;
+        const across = (this.rnd() + this.rnd() - 1) * 520;
+        const core = Math.max(0, 1 - Math.hypot(along - edge - 380, across) / 520);
+        this.building(cx + dx * along - dy * across, cy + dy * along + dx * across, 20 + this.rnd() * 35, 20 + this.rnd() * 35, 30 + this.rnd() * (40 + 170 * core), Math.atan2(dy, dx));
+      }
+      return;
     }
     let reach = 0;
     for (const s of this.ss) reach = Math.max(reach, Math.hypot(s.x - cx, s.y - cy));
@@ -811,32 +837,70 @@ export class Landmarks {
     }
   }
 
-  private building(x: number, y: number, w: number, d: number, h: number, angle: number): void {
+  /**
+   * A real downtown where it really is (`x`, `y` from its latitude and longitude, see
+   * scripts/geo-landmark.ts), tallest in the middle. Real skylines show through the haze from
+   * well past the fog, so these towers aren't fogged but tinted towards the sky the further off
+   * they stand. Pulled in along its bearing to stay inside the camera's reach.
+   */
+  private addDowntown(d: { x: number; y: number; size: number; tall?: number }): void {
+    const tall = d.tall ?? 220;
+    let cx = 0, cy = 0;
+    for (const s of this.ss) {
+      cx += s.x / this.n;
+      cy += s.y / this.n;
+    }
+    const dist = Math.hypot(d.x - cx, d.y - cy);
+    const k = dist > 1900 ? 1900 / dist : 1;
+    const x0 = cx + (d.x - cx) * k, y0 = cy + (d.y - cy) * k;
+    for (let i = 0; i < 150; i++) {
+      const a = this.rnd() * Math.PI * 2;
+      const r = Math.sqrt(this.rnd()) * d.size;
+      const core = 1 - r / d.size;
+      this.building(x0 + Math.cos(a) * r, y0 + Math.sin(a) * r, 18 + this.rnd() * 30, 18 + this.rnd() * 30, 20 + this.rnd() * (tall * 0.15 + tall * 0.8 * core * core), this.rnd() < 0.7 ? 0 : this.rnd() * 3, true);
+    }
+  }
+
+  private building(x: number, y: number, w: number, d: number, h: number, angle: number, far = false): void {
     if (!this.clear(x, y, Math.max(w, d) / 2 + 4) || this.blocked(x, y, Math.max(w, d) / 2)) return;
-    this.buildings.push({ x, y, w, d, h, angle });
+    this.buildings.push({ x, y, w, d, h, angle, far });
     this.circles.push({ x, y, r: Math.max(w, d) * 0.6 });
   }
 
-  /** All buildings as one instanced mesh with windows (lit at night). */
+  /** All buildings as one instanced mesh with windows (lit at night); a real downtown's as another, hazy. */
   private addBuildings(): void {
     if (this.buildings.length === 0) return;
     const geo = new THREE.BoxGeometry(1, 1, 1);
     geo.translate(0, 0.5, 0);
     const tex = windowsTexture();
-    const mat = new THREE.MeshLambertMaterial({ map: tex, emissive: '#ffffff', emissiveMap: tex, emissiveIntensity: this.look.night ? 0.9 : 0.05 });
-    const mesh = new THREE.InstancedMesh(geo, mat, this.buildings.length);
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const c = new THREE.Color();
-    this.buildings.forEach((b, k) => {
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -b.angle);
-      m.compose(new THREE.Vector3(b.x, this.terrain.heightAt(b.x, b.y) - 2, b.y), q, new THREE.Vector3(b.w, b.h + 2, b.d));
-      mesh.setMatrixAt(k, m);
-      mesh.setColorAt(k, c.set(BUILDING_TINTS[k % BUILDING_TINTS.length]));
-    });
-    mesh.computeBoundingSphere();
-    this.group.add(mesh);
-    this.disposables.push(geo, tex, mat);
+    this.disposables.push(geo, tex);
+    let cx = 0, cy = 0;
+    for (const s of this.ss) {
+      cx += s.x / this.n;
+      cy += s.y / this.n;
+    }
+    const sky = new THREE.Color(this.look.skyHorizon);
+    for (const far of [false, true]) {
+      const list = this.buildings.filter((b) => !!b.far === far);
+      if (list.length === 0) continue;
+      const mat = new THREE.MeshLambertMaterial({ map: tex, emissive: '#ffffff', emissiveMap: tex, emissiveIntensity: this.look.night ? 0.9 : 0.05, fog: !far });
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      const m = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const c = new THREE.Color();
+      list.forEach((b, k) => {
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -b.angle);
+        m.compose(new THREE.Vector3(b.x, this.terrain.heightAt(b.x, b.y) - 2, b.y), q, new THREE.Vector3(b.w, b.h + 2, b.d));
+        mesh.setMatrixAt(k, m);
+        c.set(BUILDING_TINTS[k % BUILDING_TINTS.length]);
+        // Aerial haze: the further from the circuit, the more the colour of the sky.
+        if (far) c.lerp(sky, Math.min(0.75, 0.25 + Math.hypot(b.x - cx, b.y - cy) / 4000));
+        mesh.setColorAt(k, c);
+      });
+      mesh.computeBoundingSphere();
+      this.group.add(mesh);
+      this.disposables.push(mat);
+    }
   }
 
   /** Words painted on the wall facing the track (the Wall of Champions). */

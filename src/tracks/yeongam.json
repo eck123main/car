@@ -25,5 +25,5 @@
     [-13.8, 232.8], [10.1, 250.3], [20.7, 255.7]
   ],
   "drsZones": [{"detect":94,"start":194,"end":652},{"detect":2384,"start":2484,"end":10}],
-  "scenery": {"land":"dunes","sea":"S","flora":"eastasia"}
+  "scenery": {"land":"dunes","sea":"S","flora":"eastasia","horizon":[21,10,15,7,5,7,16,8,15,12,5,15,0,4,7,6,3,1,0,2,4,1,4,7,13,26,7,8,25,17,33,25,43,20,37,18]}
 }

@@ -6,13 +6,16 @@
  * (`fit-<id>`, with `lat0`, `lon0`, `scale` in its properties: where the game's (0, 0) is) that
  * `scripts/osm-trees.ts` reads like bacinger's file.
  *
- *   npx tsx scripts/fit-osm.ts <out.geojson> [--cache dir] [track ids...]
+ *   npx tsx scripts/fit-osm.ts <out.geojson> [--cache dir] [--search m] [track ids...]
  *
  * Map data © OpenStreetMap contributors (ODbL), via the Overpass API.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Track } from '../src/track/track';
 import { TRACKS } from '../src/tracks';
+
+/** Overpass servers, tried in turn when one fails (the main one is often busy). */
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 
 /** Rough centres [lat, lon]; streets = match the roads too, not just raceways. */
 const ROUGH: Record<string, { at: [number, number]; streets?: boolean }> = {
@@ -37,12 +40,12 @@ const ROUGH: Record<string, { at: [number, number]; streets?: boolean }> = {
   detroit: { at: [42.332, -83.042], streets: true },
   phoenix: { at: [33.446, -112.07], streets: true },
 };
-/** How far round the rough centre to search (m), and the steps. */
-const SEARCH = 700;
-
 const args = process.argv.slice(2);
 const ci = args.indexOf('--cache');
 const cacheDir = ci >= 0 ? args.splice(ci, 2)[1] : undefined;
+const si = args.indexOf('--search');
+/** How far round the rough centre to search (m). */
+const SEARCH = si >= 0 ? +args.splice(si, 2)[1] : 700;
 const [out, ...only] = args;
 if (!out) throw new Error('Usage: fit-osm.ts <out.geojson> [--cache dir] [ids...]');
 if (cacheDir && !existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
@@ -126,11 +129,12 @@ async function overpass(id: string, lat: number, lon: number, r: number, streets
   if (file && existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as [number, number][][];
   const roads = streets ? `way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|raceway)$"](around:${Math.round(r)},${lat},${lon});` : '';
   const q = `[out:json][timeout:120];(way["highway"="raceway"](around:${Math.round(r)},${lat},${lon});${roads});out geom;`;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     await new Promise((res) => setTimeout(res, 2000 * (attempt + 1)));
-    const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'f1-topdown-scenery-script' } });
-    if (!res.ok) continue;
-    const els = ((await res.json()) as { elements: { geometry?: { lat: number; lon: number }[] }[] }).elements;
+    const res = await fetch(OVERPASS[attempt % OVERPASS.length], { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'f1-topdown-scenery-script' } }).catch(() => null);
+    if (!res?.ok) continue;
+    const els = ((await res.json().catch(() => ({ elements: null }))) as { elements: { geometry?: { lat: number; lon: number }[] }[] | null }).elements;
+    if (!els) continue;
     const ways = els.filter((e) => e.geometry).map((e) => e.geometry!.map((g) => [g.lat, g.lon] as [number, number]));
     if (file) writeFileSync(file, JSON.stringify(ways));
     return ways;

@@ -49,9 +49,16 @@ export function parseTrackDef(data: unknown): TrackDef {
 }
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
-const LANDMARKS: LandmarkType[] = ['tunnel', 'water', 'crossover', 'hotel', 'wheel', 'sphere', 'flames', 'sands', 'walls', 'strip', 'stadium', 'sign', 'wallText', 'tower', 'pagoda', 'facades', 'casino', 'rock', 'pool', 'palms', 'village', 'turbines', 'castle'];
+const LANDMARKS: LandmarkType[] = ['tunnel', 'water', 'crossover', 'hotel', 'wheel', 'sphere', 'flames', 'sands', 'walls', 'strip', 'stadium', 'sign', 'wallText', 'tower', 'pagoda', 'facades', 'casino', 'rock', 'pool', 'palms', 'village', 'turbines', 'castle', 'arena', 'dome', 'roof'];
 
 /** The 3D look of a track. Anything not understood is left out (it's only scenery). */
+function downtownOf(v: unknown): SceneryDef['downtown'] {
+  const o = v as Record<string, unknown> | null;
+  if (typeof o !== 'object' || o === null) return undefined;
+  const [x, y, size] = [o.x, o.y, o.size];
+  return typeof x === 'number' && typeof y === 'number' && typeof size === 'number' && Number.isFinite(x + y + size) ? { x, y, size: Math.min(900, Math.max(50, size)), tall: typeof o.tall === 'number' && Number.isFinite(o.tall) ? Math.min(400, Math.max(20, o.tall)) : undefined } : undefined;
+}
+
 function parseScenery(data: unknown): SceneryDef | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
@@ -62,7 +69,9 @@ function parseScenery(data: unknown): SceneryDef | null {
     alps: d.alps === true || undefined,
     mountain: pick(d.mountain, COMPASS),
     sea: pick(d.sea, COMPASS),
-    city: d.city === true || undefined,
+    city: d.city === true ? true : pick(d.city, COMPASS),
+    downtown: downtownOf(d.downtown),
+    horizon: Array.isArray(d.horizon) && d.horizon.length >= 4 && d.horizon.every((v) => typeof v === 'number' && Number.isFinite(v)) ? (d.horizon as number[]).map((v) => Math.min(800, Math.max(0, v))) : undefined,
     flora: pick(d.flora, ['temperate', 'alpine', 'boreal', 'pine', 'dunes', 'mediterranean', 'desert', 'semiarid', 'eucalyptus', 'tropical', 'eastasia'] as const),
   };
   if (Array.isArray(d.landmarks)) {

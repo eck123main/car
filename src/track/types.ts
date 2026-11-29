@@ -43,8 +43,18 @@ export interface SceneryDef {
   mountain?: Compass;
   /** Sea beyond the circuit in this direction. */
   sea?: Compass;
-  /** Tall city buildings round the circuit. */
-  city?: boolean;
+  /** Tall city buildings: all round the circuit (true), or downtown in that direction. */
+  city?: boolean | Compass;
+  /**
+   * A real downtown's skyline where it really stands: game x, y from its latitude and longitude
+   * (scripts/geo-landmark.ts), its radius, and its tallest towers (m). Drawn through the haze.
+   */
+  downtown?: { x: number; y: number; size: number; tall?: number };
+  /**
+   * The real skyline (scripts/horizon.ts): how high the land rises over the horizon every 10
+   * degrees clockwise from north, as 1000 x the tangent of the angle. Without it, made-up hills.
+   */
+  horizon?: number[];
   /** What trees grow there (the region's mix); default from `land`. */
   flora?: Flora;
   landmarks?: Landmark[];
@@ -98,7 +108,13 @@ export type LandmarkType =
   /** Wind turbines from `from` to `to`, `gap` m out, `size` = hub height. */
   | 'turbines'
   /** A castle on a hill at `at` (the Nürburg), `size` = across. */
-  | 'castle';
+  | 'castle'
+  /** An open football stadium with a canopy (Miami), `size` = half its length. */
+  | 'arena'
+  /** A geodesic steel-lattice dome (Montreal's Biosphère), `size` = radius. */
+  | 'dome'
+  /** A huge low red roof with a glass funnel (Yas Island's theme park), `size` = radius. */
+  | 'roof';
 
 export interface Landmark {
   type: LandmarkType;

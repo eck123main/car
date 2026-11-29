@@ -22,5 +22,5 @@
     [101.2, -1.4], [101.9, -6.5], [99.5, -17.9]
   ],
   "drsZones": [{"detect":272,"start":372,"end":864},{"detect":2242,"start":2342,"end":52}],
-  "scenery": {"land":"dunes","landmarks":[],"flora":"semiarid"}
+  "scenery": {"land":"dunes","landmarks":[],"flora":"semiarid","horizon":[1,0,1,1,2,2,7,8,7,7,5,3,2,1,1,1,0,1,1,0,0,0,0,1,1,1,1,1,1,0,1,1,1,1,1,0]}
 }

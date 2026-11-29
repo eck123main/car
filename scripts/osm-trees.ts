@@ -14,6 +14,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Track } from '../src/track/track';
 import { TRACKS } from '../src/tracks';
 
+/** Overpass servers, tried in turn when one fails (the main one is often busy). */
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+
 const FEATURES: Record<string, string> = {
   'albert-park': 'au-1953', bahrain: 'bh-2002', shanghai: 'cn-2004', barcelona: 'es-1991', monaco: 'mc-1929',
   montreal: 'ca-1978', 'paul-ricard': 'fr-1969', 'red-bull-ring': 'at-1969', silverstone: 'gb-1948',
@@ -184,11 +187,12 @@ async function overpass(id: string, bbox: string, what: 'trees' | 'water'): Prom
   const q = what === 'water'
     ? `[out:json][timeout:120];(way["natural"="water"](${bbox});relation["natural"="water"](${bbox});way["waterway"="riverbank"](${bbox});way["landuse"~"^(reservoir|basin)$"](${bbox}););out geom;`
     : `[out:json][timeout:120];(way["natural"~"^(wood|scrub|tree_row)$"](${bbox});relation["natural"~"^(wood|scrub)$"](${bbox});way["landuse"~"^(forest|orchard)$"](${bbox});relation["landuse"~"^(forest|orchard)$"](${bbox});way["leisure"~"^(park|garden)$"](${bbox});relation["leisure"="park"](${bbox});node["natural"="tree"](${bbox}););out geom;`;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-    const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'f1-topdown-scenery-script' } });
-    if (!res.ok) continue;
-    const els = ((await res.json()) as { elements: El[] }).elements;
+    const res = await fetch(OVERPASS[attempt % OVERPASS.length], { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'f1-topdown-scenery-script' } }).catch(() => null);
+    if (!res?.ok) continue;
+    const els = ((await res.json().catch(() => ({ elements: null }))) as { elements: El[] | null }).elements;
+    if (!els) continue;
     if (file) writeFileSync(file, JSON.stringify(els));
     return els;
   }
