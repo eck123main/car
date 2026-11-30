@@ -42,6 +42,17 @@ const views: [string, THREE.Vector3, THREE.Vector3, number][] = [
 ];
 const eye = params.get('eye');
 if (eye) {
+  car.driverVisible = false;
+  // A stand-in for the rear view, to see how the glass sits in the mirrors.
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 16;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#9ec3e6';
+  g.fillRect(0, 0, 64, 8);
+  g.fillStyle = '#556';
+  g.fillRect(0, 8, 64, 8);
+  car.addMirrorGlass(new THREE.CanvasTexture(c));
   const [x, y, z] = eye.split(',').map(Number);
   views.unshift(['eye', new THREE.Vector3(x, y, z), new THREE.Vector3(30, 0.2, 0), 62]);
 }

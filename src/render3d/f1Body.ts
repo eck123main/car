@@ -233,17 +233,6 @@ export function smoothNormals(geo: THREE.BufferGeometry, crease = 40): void {
 // ---------------------------------------------------------------------------------------------
 // The body.
 
-/** The nose and the monocoque ahead of the cockpit (x 0.2 to the tip). */
-function noseSection(x: number): Section {
-  return {
-    hz: interp([[0.2, 0.37], [0.6, 0.33], [1.2, 0.24], [1.75, 0.165], [2.3, 0.12], [2.78, 0.075]], x),
-    b: interp([[0.2, 0.09], [1.0, 0.12], [1.7, 0.15], [2.3, 0.12], [2.78, 0.1]], x),
-    t: interp([[0.2, 0.645], [0.6, 0.62], [1.2, 0.53], [1.75, 0.43], [2.3, 0.3], [2.78, 0.2]], x),
-    n: interp([[0.2, 3.2], [1.5, 2.6], [2.78, 2.3]], x),
-    k: interp([[0.2, 0.12], [1.2, 0.25], [2.78, 0.3]], x),
-  };
-}
-
 /** The engine cover behind the cockpit: tall narrow airbox, then the coke-bottle taper to the gearbox. */
 function coverSection(x: number): Section {
   return {
@@ -422,7 +411,11 @@ export function f1BodyGeometry(l: Livery): THREE.BufferGeometry {
   const q = new QuadBuilder();
   const paint = spinePaint(l);
   floor(q);
-  loft(q, 0.2, 2.78, 26, noseSection, paint, 28, [CARBON, l.nose]);
+  // The monocoque ahead of the cockpit and the nose: the original straight-sided design (players preferred it).
+  const front = l.front ?? l.body;
+  tbox(q, 0.2, 1.6, 0.66, 0.36, 0.1, 0.62, 0.16, 0.46, front);
+  tbox(q, 1.6, 2.6, 0.36, 0.16, 0.16, 0.46, 0.12, 0.27, l.nose);
+  if (l.stripe) tbox(q, 0.2, 2.4, 0.14, 0.08, 0.6, 0.625, 0.3, 0.47, l.stripe);
   tub(q, l.front ?? l.body, undefined);
   loft(q, -2.35, -0.8, 18, coverSection, paint, 28, [CARBON, l.body]);
   sidepods(q, l);
@@ -448,20 +441,17 @@ export function f1BodyGeometry(l: Livery): THREE.BufferGeometry {
   }
   // Mirrors on stalks off the sidepods.
   for (const side of [-1, 1]) {
-    strut(q, [0.3, 0.6, side * 0.55], [0.3, 0.8, side * 0.62], 0.03, CARBON);
-    loft(q, 0.24, 0.35, 2, (x) => ({ hz: 0.12, b: 0.76 + (0.35 - x) * 0.05, t: 0.87, n: 3, k: 0.05, z: side * 0.68 }), () => l.body, 12, [l.body, l.body]);
+    // A slim pod: its back face frames the glass (0.22 x 0.09 at x 0.235, see addMirrorGlass), tapering forwards.
+    strut(q, [0.32, 0.6, side * 0.62], [0.3, 0.79, side * 0.67], 0.025, CARBON);
+    tbox(q, 0.24, 0.37, 0.25, 0.12, 0.759, 0.871, 0.795, 0.845, l.body, side * 0.68);
   }
   // Suspension: faired wishbones, push and pull rods, track rods.
   for (const side of [-1, 1]) {
     const s = (p: V3): V3 => [p[0], p[1], side * p[2]];
     const arm = (a: V3, b: V3) => blade(q, s(a), s(b), 0.055, 0.018, CARBON);
-    // Front: the upright sits inside the wheel at x 1.8.
-    arm([1.55, 0.46, 0.17], [1.82, 0.47, 0.6]);
-    arm([2.05, 0.43, 0.14], [1.82, 0.47, 0.6]);
-    arm([1.45, 0.2, 0.2], [1.8, 0.17, 0.6]);
-    arm([2.1, 0.17, 0.12], [1.8, 0.17, 0.6]);
-    arm([1.77, 0.2, 0.57], [1.6, 0.5, 0.17]);
-    arm([1.97, 0.3, 0.14], [1.93, 0.3, 0.6]);
+    // Front: the original two arms.
+    strut(q, s([1.5, 0.42, 0.17]), s([1.78, 0.42, 0.66]), 0.04, CARBON);
+    strut(q, s([2.0, 0.2, 0.17]), s([1.84, 0.24, 0.66]), 0.04, CARBON);
     // Rear: the upright at x -1.75.
     arm([-1.35, 0.48, 0.24], [-1.75, 0.5, 0.55]);
     arm([-2.05, 0.46, 0.15], [-1.75, 0.5, 0.55]);
@@ -493,34 +483,13 @@ function strut(q: QuadBuilder, p: V3, r: V3, t: number, color: string): void {
 // ---------------------------------------------------------------------------------------------
 // Wings.
 
-/** Front wing: four elements that sweep back and climb towards the endplates. */
+/** Front wing: the original two elements and endplates. */
 export function f1FrontWingGeometry(l: Livery): THREE.BufferGeometry {
   const q = new QuadBuilder();
-  const zs = span(-0.93, 0.93, 24);
-  for (let i = 0; i < 4; i++) {
-    const color = i === 3 ? l.endplates : l.wings;
-    wingElement(
-      q,
-      zs,
-      (z) => {
-        const out = smooth((Math.abs(z) - 0.35) / 0.55);
-        return {
-          x: 2.82 - i * 0.135 - 0.1 * out * (i + 1) * 0.5,
-          y: 0.065 + i * (0.045 + 0.03 * out) + 0.03 * out,
-          chord: 0.2 - i * 0.025,
-          pitch: 0.08 + i * 0.2 + 0.1 * out,
-          thick: 0.022 - i * 0.002,
-        };
-      },
-      color,
-    );
-  }
-  for (const side of [-1, 1]) {
-    plate(q, [[2.16, 0.05], [2.8, 0.05], [2.86, 0.09], [2.62, 0.22], [2.36, 0.3], [2.2, 0.29]], side * 0.945, 0.022, l.endplates);
-  }
-  const geo = q.build();
-  smoothNormals(geo);
-  return geo;
+  tbox(q, 2.3, 2.82, 1.9, 1.9, 0.06, 0.1, 0.06, 0.1, l.wings);
+  tbox(q, 2.2, 2.48, 1.8, 1.8, 0.16, 0.19, 0.12, 0.15, l.wings);
+  for (const z of [-0.94, 0.94]) tbox(q, 2.15, 2.84, 0.04, 0.04, 0.05, 0.32, 0.05, 0.28, l.endplates, z);
+  return q.build();
 }
 
 /** The rear wing's main plane height at z: its tips roll down into the endplates. */
