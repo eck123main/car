@@ -119,6 +119,36 @@ export function at(s: TrackSample, off: number, h = 0, along = 0): V3 {
   return [s.x + s.nx * off + s.tx * along, h + s.z, s.y + s.ny * off + s.ty * along];
 }
 
+const wallCache = new WeakMap<Track, WeakMap<TrackSample, [boolean, boolean]>>();
+
+/**
+ * Whether a sample's wall is really there (side 1 right, -1 left). Physics meets a wall only past
+ * the nearest sample's (`Track.wallContact`). On the inside of a tight corner, where the wall's
+ * offset is about the corner's radius, a sample's wall can land on ground that is drivable for a
+ * neighbouring sample: drawn, it folded over the others and stuck up to 2 m onto the road at the
+ * apex, and cars drove through it. Those pieces are left out; the neighbours' walls make the edge.
+ */
+export function wallShown(track: Track, s: TrackSample, side: number): boolean {
+  let byTrack = wallCache.get(track);
+  if (!byTrack) {
+    const map = new WeakMap<TrackSample, [boolean, boolean]>();
+    track.samples.forEach((t, i) => map.set(t, [realWall(track, t, i, -1), realWall(track, t, i, 1)]));
+    wallCache.set(track, (byTrack = map));
+  }
+  const real = byTrack.get(s);
+  return real ? real[side > 0 ? 1 : 0] : true;
+}
+
+function realWall(track: Track, s: TrackSample, i: number, side: number): boolean {
+  const wall = side > 0 ? s.wallR : s.wallL;
+  // A little in from the face, so a wall exactly on the edge counts as there.
+  const off = wall - 0.05;
+  const hit = track.query(s.x + s.nx * side * off, s.y + s.ny * side * off, i);
+  if (!hit) return true;
+  const other = hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL;
+  return Math.abs(hit.d) > other - 0.6;
+}
+
 /** Ground band between two offsets, from sample a to sample b (on their road heights). */
 function band(q: QuadBuilder, a: TrackSample, b: TrackSample, a0: number, a1: number, b0: number, b1: number, color: string | THREE.Color): void {
   q.quad(at(a, a0), at(b, b0), at(b, b1), at(a, a1), color, true);
@@ -194,7 +224,8 @@ export function buildTrackMeshes(track: Track, look: GroundLook = COLORS, ground
       const surface = r ? a.surfR : a.surfL;
       if (wa > ca + 0.01 || wb > cb + 0.01) band(ground, a, b, side * ca, side * wa, side * cb, side * wb, runoffColor(surface, a.s, look));
 
-      // The wall: its face, its top, and a coloured band on tyre walls.
+      // The wall: its face, its top, and a coloured band on tyre walls. Not where it isn't really there.
+      if (!pit && (!wallShown(track, a, side) || !wallShown(track, b, side))) continue;
       const color = raised ? COLORS.concrete : wallColor(surface, a.s);
       const ta = wa + WALL_THICKNESS;
       const tb = wb + WALL_THICKNESS;

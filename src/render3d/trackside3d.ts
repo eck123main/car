@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Track, TrackSample } from '../track/track';
 import { PIT_WALL_OFFSET } from '../track/track';
-import { at, QuadBuilder } from './trackMesh';
+import { at, QuadBuilder, wallShown } from './trackMesh';
 
 /**
  * What makes the outside of every circuit look like a real F1 venue: advertising hoardings along
@@ -247,6 +247,11 @@ export class Trackside3d {
     return this.ss[((i % this.n) + this.n) % this.n];
   }
 
+  /** Whether the wall between two samples is really there (`wallShown`). */
+  private real(a: TrackSample, b: TrackSample, side: number): boolean {
+    return wallShown(this.c.track, a, side) && wallShown(this.c.track, b, side);
+  }
+
   private wall(s: TrackSample, side: number): number {
     return side > 0 ? s.wallR : s.wallL;
   }
@@ -265,7 +270,7 @@ export class Trackside3d {
         for (let j = 0; j < per; j++) {
           const a = this.sample(i + j);
           const b = this.sample(i + j + 1);
-          if (this.onPitSide(a, side) || this.onPitSide(b, side) || a.deck) continue;
+          if (this.onPitSide(a, side) || this.onPitSide(b, side) || a.deck || !this.real(a, b, side)) continue;
           const wa = this.wall(a, side) - 0.04;
           const wb = this.wall(b, side) - 0.04;
           // A viewer facing the right wall has the lap going right to left.
@@ -297,7 +302,7 @@ export class Trackside3d {
       const side = Number(ss) as 1 | -1;
       const a = this.sample(i);
       const b = this.sample(i + 1);
-      if (this.onPitSide(a, side)) continue;
+      if (this.onPitSide(a, side) || !this.real(a, b, side)) continue;
       const wa = this.wall(a, side) + 0.25;
       const wb = this.wall(b, side) + 0.25;
       this.fence.quad(at(a, side * wa, 1.1), at(b, side * wb, 1.1), at(b, side * wb, FENCE_TOP), at(a, side * wa, FENCE_TOP), [a.s / 2, 0, (a.s + 2) / 2, (FENCE_TOP - 1.1) / 2]);

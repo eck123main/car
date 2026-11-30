@@ -20,6 +20,10 @@ export function buildRuins(
   const BANK = 4.5;
   /** Radius (game m) at which the banking is fully steep. */
   const FULL = 170;
+  /** Within the walls the old track only passes overhead, at least this high over the road (m)... */
+  const CLEARANCE = 5;
+  /** ...as a deck this thick. */
+  const DECK = 1.2;
   for (const line of chain(runs)) {
     const pts = densify(line, 4);
     const n = pts.length;
@@ -50,7 +54,7 @@ export function buildRuins(
       for (let j = Math.max(0, i - 10); j <= Math.min(n - 1, i + 10); j++) best = Math.max(best, lift[j] * (1 - Math.abs(i - j) / 11));
       return best;
     });
-    let prev: { l: V3; r: V3; lo: V3; ro: V3; skip: boolean } | null = null;
+    let prev: { l: V3; r: V3; lo: V3; ro: V3; skip: boolean; overhead: boolean } | null = null;
     for (let i = 0; i < n; i++) {
       const p = pts[i];
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
@@ -64,14 +68,23 @@ export function buildRuins(
       const hl = out < 0 ? BANK * steep : 0, hr = out > 0 ? BANK * steep : 0;
       const l: V3 = [p.x - (nx * W) / 2, y0 + hl, p.y - (ny * W) / 2];
       const r: V3 = [p.x + (nx * W) / 2, y0 + hr, p.y + (ny * W) / 2];
-      const lo: V3 = [l[0], Math.min(groundAt(l[0], l[2]), y0) - 1, l[2]];
-      const ro: V3 = [r[0], Math.min(groundAt(r[0], r[2]), y0) - 1, r[2]];
-      // Not where it runs on the road course itself (the shared straight).
+      // Within the road course's walls (road, kerbs, run-off) it may only pass overhead, as a thin
+      // deck high enough to drive under; anywhere lower it is left out (the shared straight, or
+      // where it runs through a run-off at half scale, as at Curva Grande). Never a wall down to
+      // the ground there: that blocked the road where it crosses on its bridge.
       const hit = track.query(p.x, p.y);
-      const onTrack = !!hit && Math.abs(hit.d) < (hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL) + W / 2 + 2 && ramp[i] < 3;
+      const inside = !!hit && Math.abs(hit.d) < (hit.d >= 0 ? hit.sample.wallR : hit.sample.wallL) + W / 2 + BANK + 2;
+      const clearance = y0 - (hit ? (track.roadHeight(p.x, p.y)?.z ?? 0) : 0);
+      const overhead = inside && clearance >= CLEARANCE;
+      const onTrack = inside && !overhead;
+      const depth = (v: V3) => (overhead ? v[1] - DECK : Math.min(groundAt(v[0], v[2]), y0) - 1);
+      const lo: V3 = [l[0], depth(l), l[2]];
+      const ro: V3 = [r[0], depth(r), r[2]];
       if (prev && !prev.skip && !onTrack) {
         const tone = i % 6 < 3 ? '#a8a498' : '#9e9a8e';
         q.quad(prev.l, prev.r, r, l, tone, true);
+        // A deck over the road has an underside.
+        if (overhead || prev.overhead) q.quad(prev.lo, prev.ro, ro, lo, '#77746c');
         // The rim walls, and the face down to the ground under each edge.
         q.quad(prev.l, l, lo, prev.lo, '#8d897f');
         q.quad(prev.r, r, ro, prev.ro, '#8d897f');
@@ -85,7 +98,7 @@ export function buildRuins(
         }
       }
       if (i % 4 === 0) keep(p.x, p.y, W * 0.7 + BANK);
-      prev = { l, r, lo, ro, skip: onTrack };
+      prev = { l, r, lo, ro, skip: onTrack, overhead };
     }
   }
 }

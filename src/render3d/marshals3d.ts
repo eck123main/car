@@ -134,7 +134,9 @@ export class Marshals3d {
     // Just past the line, so a car stopped on it sees the flag ahead. Opposite the pit lane.
     const s = track.samples[6 % track.samples.length];
     const side = track.pit?.side === 1 ? -1 : 1;
-    const off = s.halfWidth + 2;
+    // Behind the wall like the other posts (forward to MAX_FROM_EDGE on a wide run-off): standing
+    // 2 m off the road, a car running wide on the straight drove through him.
+    const off = Math.min((side === 1 ? s.wallR : s.wallL) + WALL_GAP, s.halfWidth + MAX_FROM_EDGE);
     const x = s.x + s.nx * side * off;
     const y = s.y + s.ny * side * off;
     this.finish.position.set(x, opts.heightAt(s.x, s.y), y);
