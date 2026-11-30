@@ -4,6 +4,7 @@ import type { Livery } from '../render/livery';
 import { engineRpm, gearFor } from '../audio/sound';
 import { COMPOUNDS, type Compound } from '../sim/tyres';
 import { QuadBuilder } from './trackMesh';
+import { f1BodyGeometry, f1FlapGeometry, f1FrontWingGeometry, f1RearWingGeometry, FLAP_HINGE, FLAP_OPEN, podOuter, podTop, RIM, rimGeometry, smoothNormals, tyreGeometry } from './f1Body';
 import { CARBON, carbonWeave, f1WheelGeometry, f1WheelLabels, gloveGeometries, gtWheelGeometry, handbrakeGeometry } from './cockpitKit';
 
 /**
@@ -71,45 +72,6 @@ export function strut(q: QuadBuilder, p: V3, r: V3, t: number, color: string): v
   q.box([c(p, -1, -1), c(p, 1, -1), c(r, 1, -1), c(r, -1, -1)], [c(p, -1, 1), c(p, 1, 1), c(r, 1, 1), c(r, -1, 1)], color);
 }
 
-function bodyGeometry(l: Livery): THREE.BufferGeometry {
-  const q = new QuadBuilder();
-  const front = l.front ?? l.body;
-  const pods = l.pods ?? l.body;
-  // Floor and the plank under it.
-  tbox(q, -2.3, 2.0, 1.45, 1.05, 0.03, 0.07, 0.03, 0.07, CARBON);
-  // Monocoque ahead of the cockpit, then the nose.
-  tbox(q, 0.2, 1.6, 0.66, 0.36, 0.1, 0.62, 0.16, 0.46, front);
-  tbox(q, 1.6, 2.6, 0.36, 0.16, 0.16, 0.46, 0.12, 0.27, l.nose);
-  if (l.stripe) tbox(q, 0.2, 2.4, 0.14, 0.08, 0.6, 0.625, 0.3, 0.47, l.stripe);
-  // Cockpit sides and the tub floor between them.
-  for (const z of [-0.34, 0.34]) tbox(q, -0.78, 0.2, 0.12, 0.12, 0.1, 0.64, 0.1, 0.64, front, z);
-  tbox(q, -0.78, 0.2, 0.56, 0.56, 0.08, 0.28, 0.08, 0.28, CARBON);
-  // Sidepods with dark inlets.
-  for (const side of [-1, 1]) {
-    const z = side * 0.55;
-    tbox(q, -1.35, 0.3, 0.38, 0.44, 0.07, 0.4, 0.07, 0.58, pods, z);
-    tbox(q, 0.3, 0.36, 0.44, 0.44, 0.1, 0.56, 0.1, 0.56, '#0d0d0f', z);
-    if (l.flash) tbox(q, -1.2, 0.2, 0.39, 0.45, 0.42, 0.46, 0.5, 0.54, l.flash, z + side * 0.005);
-    // Mirror on a stalk.
-    strut(q, [0.25, 0.55, side * 0.38], [0.3, 0.8, side * 0.62], 0.035, CARBON);
-    tbox(q, 0.24, 0.34, 0.24, 0.24, 0.76, 0.87, 0.76, 0.87, l.body, side * 0.68);
-  }
-  // Engine cover rising to the airbox behind the driver.
-  tbox(q, -2.25, -0.78, 0.3, 0.62, 0.07, 0.5, 0.07, 0.96, l.body);
-  tbox(q, -0.84, -0.74, 0.28, 0.28, 0.9, 1.05, 0.9, 1.05, '#0d0d0f');
-  // Rear wing pylon (the wing itself is separate, it can come off) and the beam wing.
-  tbox(q, -2.6, -2.3, 0.06, 0.06, 0.3, 0.84, 0.3, 0.84, CARBON);
-  tbox(q, -2.7, -2.45, 0.9, 0.9, 0.36, 0.39, 0.37, 0.4, CARBON);
-  // Suspension.
-  for (const side of [-1, 1]) {
-    strut(q, [1.5, 0.42, side * 0.17], [1.78, 0.42, side * 0.66], 0.04, CARBON);
-    strut(q, [2.0, 0.2, side * 0.17], [1.84, 0.24, side * 0.66], 0.04, CARBON);
-    strut(q, [-1.4, 0.38, side * 0.3], [-1.72, 0.44, side * 0.6], 0.04, CARBON);
-    strut(q, [-1.9, 0.2, side * 0.3], [-1.76, 0.22, side * 0.6], 0.04, CARBON);
-  }
-  return q.build();
-}
-
 /**
  * Inside an F1 cockpit (own car only): the head pads either side and behind the helmet, a rubber
  * edge round the opening, the carbon tub lining, the dash bulkhead ahead with a fire switch and
@@ -130,8 +92,8 @@ function f1CockpitGeometry(l: Livery): THREE.BufferGeometry {
   }
   tbox(q, -0.84, -0.76, 0.42, 0.42, 0.5, 0.88, 0.5, 0.86, pad);
   // A rubber edge round the opening.
-  for (const side of [-1, 1]) tbox(q, -0.78, 0.2, 0.03, 0.03, 0.635, 0.66, 0.635, 0.66, '#0c0c0e', side * 0.34);
-  tbox(q, 0.18, 0.22, 0.7, 0.7, 0.62, 0.66, 0.62, 0.66, '#0c0c0e');
+  for (const side of [-1, 1]) tbox(q, -0.78, 0.2, 0.03, 0.03, 0.63, 0.655, 0.63, 0.655, '#0c0c0e', side * 0.3);
+  tbox(q, 0.18, 0.22, 0.62, 0.62, 0.62, 0.655, 0.62, 0.655, '#0c0c0e');
   // The bulkhead ahead of the driver's legs, a fire switch on it, the pedal box cover.
   // 1 cm proud of the monocoque's back face (x 0.2): in the same plane they flickered.
   tbox(q, 0.19, 0.26, 0.5, 0.5, 0.15, 0.6, 0.15, 0.6, CARBON);
@@ -146,30 +108,44 @@ function f1CockpitGeometry(l: Livery): THREE.BufferGeometry {
   return q.build();
 }
 
-/** Front wing (two elements and endplates), in the car's frame; it can be knocked off. */
+/** Front wing (four elements and endplates), in the car's frame; it can be knocked off. */
 export function frontWingGeometry(l: Livery): THREE.BufferGeometry {
-  const q = new QuadBuilder();
-  tbox(q, 2.3, 2.82, 1.9, 1.9, 0.06, 0.1, 0.06, 0.1, l.wings);
-  tbox(q, 2.2, 2.48, 1.8, 1.8, 0.16, 0.19, 0.12, 0.15, l.wings);
-  for (const z of [-0.94, 0.94]) tbox(q, 2.15, 2.84, 0.04, 0.04, 0.05, 0.32, 0.05, 0.28, l.endplates, z);
-  return q.build();
+  return f1FrontWingGeometry(l);
 }
 
 /** Rear wing main plane and endplates, in the car's frame (the DRS flap is separate). */
 export function rearWingGeometry(l: Livery): THREE.BufferGeometry {
-  const q = new QuadBuilder();
-  for (const z of [-0.5, 0.5]) tbox(q, -2.86, -2.28, 0.04, 0.04, 0.32, 1.0, 0.32, 0.98, l.endplates, z);
-  tbox(q, -2.82, -2.52, 1.0, 1.0, 0.82, 0.87, 0.84, 0.89, l.wings);
-  return q.build();
+  return f1RearWingGeometry(l);
 }
 
 /** Damage this small doesn't show. */
 export const SHOWS_FROM = 0.08;
 
-/** Stable 0..1 noise from a point (1 cm grid), so a dent is the same shape every frame. */
-function noise(x: number, y: number, z: number): number {
-  const v = Math.sin(Math.round(x * 100) * 12.9898 + Math.round(y * 100) * 78.233 + Math.round(z * 100) * 37.719) * 43758.5453;
+/** Stable 0..1 hash of a grid cell. */
+function hash(i: number, j: number, k: number): number {
+  const v = Math.sin(i * 12.9898 + j * 78.233 + k * 37.719) * 43758.5453;
   return v - Math.floor(v);
+}
+
+/** Dents are this big (m): the noise varies smoothly over it, so a dense body dents instead of shredding. */
+const DENT_CELL = 0.14;
+
+/** Stable, smooth 0..1 noise from a point, so a dent is the same shape every frame. */
+function noise(x: number, y: number, z: number): number {
+  const fx = x / DENT_CELL;
+  const fy = y / DENT_CELL;
+  const fz = z / DENT_CELL;
+  const i = Math.floor(fx);
+  const j = Math.floor(fy);
+  const k = Math.floor(fz);
+  const s = (t: number) => t * t * (3 - 2 * t);
+  const u = s(fx - i);
+  const v = s(fy - j);
+  const w = s(fz - k);
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const plane = (kk: number) =>
+    lerp(lerp(hash(i, j, kk), hash(i + 1, j, kk), u), lerp(hash(i, j + 1, kk), hash(i + 1, j + 1, kk), u), v);
+  return lerp(plane(k), plane(k + 1), w);
 }
 
 /**
@@ -216,8 +192,8 @@ const SCUFFS: Scuff[] = [
     [-0.7, 0.48, 0.3, 0.1, 0.45],
     [-1.2, 0.35, 0.25, 0.12, 0.6],
   ] as const).flatMap(([x, y, l, h, from]): Scuff[] => [
-    { zone: 'right', at: [x, y, 0.77], size: [l, h, 0.02], from },
-    { zone: 'left', at: [x, y, -0.77], size: [l, h, 0.02], from },
+    { zone: 'right', at: [x, Math.min(y, podTop(x) - 0.12), podOuter(x) - 0.005], size: [l, h, 0.02], from },
+    { zone: 'left', at: [x, Math.min(y, podTop(x) - 0.12), -podOuter(x) + 0.005], size: [l, h, 0.02], from },
   ]),
   { zone: 'frontWing', at: [2.3, 0.33, 0.03], size: [0.25, 0.02, 0.1], from: SHOWS_FROM },
   { zone: 'frontWing', at: [1.95, 0.4, -0.05], size: [0.3, 0.02, 0.12], from: 0.3 },
@@ -257,6 +233,7 @@ interface Materials {
   wing: THREE.MeshLambertMaterial;
   helmet: THREE.Material;
   disc: THREE.MeshLambertMaterial;
+  rim: THREE.Material;
   visor: THREE.Material;
 }
 
@@ -280,6 +257,7 @@ export const DISC_HOT = new THREE.Color('#ff5a10');
 const shared = {
   wheelFront: null as THREE.BufferGeometry | null,
   wheelRear: null as THREE.BufferGeometry | null,
+  rim: null as THREE.BufferGeometry | null,
   shadow: null as THREE.Mesh | null,
   scuff: null as THREE.BufferGeometry | null,
 };
@@ -364,9 +342,10 @@ export class CarModel implements Car3d {
       wing: lambert({ color: livery.wings }) as THREE.MeshLambertMaterial,
       helmet: lambert({ color: livery.helmet }),
       disc: lambert({ color: DISC_DARK }) as THREE.MeshLambertMaterial,
+      rim: lambert({ color: '#2a2c30' }),
       visor: lambert({ color: '#0b0c10' }),
     };
-    this.bodyGeo = bodyGeometry(livery);
+    this.bodyGeo = f1BodyGeometry(livery);
     this.basePositions = (this.bodyGeo.getAttribute('position').array as Float32Array).slice();
     this.group.add(new THREE.Mesh(this.bodyGeo, this.mats.body));
     shared.scuff ??= new THREE.BoxGeometry(1, 1, 1);
@@ -402,11 +381,10 @@ export class CarModel implements Car3d {
     this.group.add(this.miniWheel);
 
     // DRS flap, hinged at its leading edge.
-    const flapGeo = new THREE.BoxGeometry(0.22, 0.035, 1.0);
-    flapGeo.translate(0.11, 0, 0);
+    const flapGeo = f1FlapGeometry();
     this.owned.push(flapGeo);
     this.flap = new THREE.Mesh(flapGeo, this.mats.wing);
-    this.flap.position.set(-2.52, 0.93, 0);
+    this.flap.position.set(...FLAP_HINGE);
     this.rearWing.add(this.flap);
     const frontWingGeo = frontWingGeometry(livery);
     const rearWingGeo = rearWingGeometry(livery);
@@ -421,22 +399,30 @@ export class CarModel implements Car3d {
     this.rearWingMount.add(this.rearWing);
     this.group.add(this.frontWingMount, this.rearWingMount);
 
-    shared.wheelFront ??= wheelGeometry(0.33, 0.36);
-    shared.wheelRear ??= wheelGeometry(0.36, 0.42);
-    const ring = new THREE.TorusGeometry(0.24, 0.025, 4, 16);
-    // Brake disc seen through the wheel rim; glows orange when hot.
-    const disc = new THREE.CircleGeometry(0.15, 12);
+    shared.wheelFront ??= tyreGeometry(0.33, 0.36);
+    shared.wheelRear ??= tyreGeometry(0.36, 0.42);
+    shared.rim ??= rimGeometry();
+    // The compound's colour band on the sidewall.
+    const ring = new THREE.RingGeometry(RIM + 0.03, RIM + 0.05, 24, 1);
+    // Brake disc seen between the rim's spokes; glows orange when hot.
+    const disc = new THREE.CircleGeometry(RIM - 0.04, 14);
     this.owned.push(ring, disc);
     const addWheel = (x: number, y: number, z: number, geo: THREE.BufferGeometry, width: number) => {
       const g = new THREE.Group();
       g.position.set(x, y, z);
       g.add(new THREE.Mesh(geo, this.mats.tyre));
       const r = new THREE.Mesh(ring, this.mats.ring);
-      r.position.z = Math.sign(z) * (width / 2 + 0.005);
+      r.position.z = Math.sign(z) * (width / 2 + 0.002);
+      const rim = new THREE.Mesh(shared.rim!, this.mats.rim);
+      rim.position.z = Math.sign(z) * (width / 2 * 0.86);
       const d = new THREE.Mesh(disc, this.mats.disc);
-      d.position.z = Math.sign(z) * (width / 2 + 0.003);
-      if (z < 0) d.rotation.y = Math.PI;
-      g.add(r, d);
+      d.position.z = Math.sign(z) * (width / 2 * 0.86 - 0.04);
+      if (z < 0) {
+        d.rotation.y = Math.PI;
+        r.rotation.y = Math.PI;
+        rim.rotation.y = Math.PI;
+      }
+      g.add(r, rim, d);
       this.group.add(g);
       this.wheels.push(g);
       return g;
@@ -467,7 +453,7 @@ export class CarModel implements Car3d {
     this.miniWheel.rotation.x = steer * 1.2;
     if (drsOpen !== this.drs) {
       this.drs = drsOpen;
-      this.flap.rotation.z = drsOpen ? 0.7 : 0;
+      this.flap.rotation.z = drsOpen ? FLAP_OPEN : 0;
       this.mats.wing.color.set(drsOpen ? DRS_GREEN : this.wingBase);
     }
     if (compound !== this.compound) {
@@ -524,7 +510,7 @@ export class CarModel implements Car3d {
       arr[i + 2] = base[i + 2] + dz;
     }
     pos.needsUpdate = true;
-    this.bodyGeo.computeVertexNormals();
+    smoothNormals(this.bodyGeo);
     this.bodyGeo.computeBoundingSphere();
     for (const { mesh, scuff } of this.scuffs) {
       mesh.visible = parts[scuff.zone] >= scuff.from;

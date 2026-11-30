@@ -408,6 +408,14 @@ exactly the same as the top-down game. The 2D canvas stays on top and keeps the 
   `view3d.ts`): cockpit (halo, steering wheel with a live speed / DRS / ERS display), cockpit
   without the halo (its centre bar blocks the view), T-cam above the airbox, nose cam, front-wing
   cam, rear-wing cam, chase cam, far chase cam.
+- **The F1 car** (`src/render3d/f1Body.ts`, used by `CarModel`): 2022-era shapes, lofted (cross-sections eased
+  along the car) and smooth-shaded below a 40 degree crease (`smoothNormals`, also after dents): low nose on a
+  four-element front wing that sweeps up to the endplates, sidepods with an undercut, inlet and downwash ramp,
+  coke-bottle engine cover with a narrow airbox, T-cam and fin, shaped floor with edge wings and a diffuser, rear
+  wing whose tips roll into the endplates (DRS flap hinged at its trailing edge, `FLAP_HINGE`), beam wing, faired
+  wishbones and push/pull rods, low-profile tyres on 18 inch five-spoke rims. ~11k triangles a car. Dents use
+  smooth value noise (`DENT_CELL` 0.14 m). Dev page `/car-view.html` shows any built-in car from six angles
+  (`?class=`, `?color=`, `?damage=f,r,l,r`, `?drs`, `?eye=x,y,z`).
 - **Cockpit kit** (`src/render3d/cockpitKit.ts`, shared by every car): each steering wheel is one rounded
   vertex-coloured mesh (F1: shaped body, rubber grips, buttons and rotaries, clutch paddles and the quick-release hub, plus one see-through plane of printed labels like the real wheels, `f1WheelLabels`: ERS, RADIO, PIT, N, OK, DRS, MARK, BOX, the dials' names and position ticks; the display is boxed with a DRS tile, KPH and a labelled ERS bar; GT: suede rim, carbon plate, lit
   buttons), gloves with rounded fingers, blade paddles, and a **carbon weave** on everything painted `CARBON`
