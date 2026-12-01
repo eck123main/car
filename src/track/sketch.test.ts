@@ -4,8 +4,9 @@ import { DEFAULT_SETTINGS, Session } from '../sim/session';
 import type { PlayerInput } from '../sim/world';
 import { CAR_CLASSES } from '../sim/carClass';
 import { TimeTrial } from '../sim/timeTrial';
-import { SKETCH, bestStart, drawnTrackDef, drsProblem, sketchToCircuit, startAt, type Pt } from './sketch';
-import { Track } from './track';
+import { onOtherStretches } from '../sim/collisions';
+import { SKETCH, bestStart, drawnBridges, drawnTrackDef, drsProblem, sketchToCircuit, startAt, startCandidates, startOnBridge, type Pt } from './sketch';
+import { BRIDGE_HEIGHT, Track } from './track';
 
 /** A shaky hand going round a polygon (pixels, y down), a point every ~3 px. */
 function hand(corners: Pt[], seed = 1): Pt[] {
@@ -50,9 +51,37 @@ const ZIGZAG: Pt[] = [
   [0, 300],
 ];
 
+const EIGHT: Pt[] = [];
+for (let k = 0; k < 400; k++) {
+  const t = (k / 400) * Math.PI * 2;
+  EIGHT.push([300 * Math.sin(t), 150 * Math.sin(2 * t)]);
+}
+
+/** Three straights through one middle point, joined round the outside. */
+const STAR: Pt[] = (() => {
+  const at = (deg: number): Pt => [400 * Math.cos((deg * Math.PI) / 180), 400 * Math.sin((deg * Math.PI) / 180)];
+  const out: Pt[] = [];
+  const line = (a: number, b: number) => {
+    const [p, q] = [at(a), at(b)];
+    for (let k = 0; k < 100; k++) out.push([p[0] + ((q[0] - p[0]) * k) / 100, p[1] + ((q[1] - p[1]) * k) / 100]);
+  };
+  const arc = (a: number, b: number) => {
+    for (let k = 0; k < 40; k++) out.push(at(a + ((b - a) * k) / 40));
+  };
+  line(180, 0);
+  arc(0, 60);
+  line(60, 240);
+  arc(240, 300);
+  line(300, 120);
+  arc(120, 180);
+  return out;
+})();
+
 function cleanLap(points: Pt[]): number | null {
-  const def = drawnTrackDef({ name: 'Test', points: startAt(points, bestStart(points)), hills: 'gentle', setting: 'country', seed: 3 });
-  const track = new Track(def);
+  return cleanLapOn(new Track(drawnTrackDef({ name: 'Test', points: startAt(points, bestStart(points)), hills: 'gentle', setting: 'country', seed: 3 })));
+}
+
+function cleanLapOn(track: Track): number | null {
   const tt = new TimeTrial(track, 'drawn', 'Bot', 'red', 'f1');
   const bot = new BotDriver(track, 'me', 'hard', CAR_CLASSES.f1.params);
   let lap: number | null = null;
@@ -93,9 +122,9 @@ describe('drawing a circuit', () => {
     expect(lap!).toBeLessThan(80);
   });
 
-  it('bots race a full weekend on it: qualifying, pit stops, everyone finishes', () => {
-    const points = sketchToCircuit(hand(L_SHAPE, 5), 2600).points;
-    const track = new Track(drawnTrackDef({ name: 'Drawn', points: startAt(points, bestStart(points)), hills: 'hilly', setting: 'country', seed: 2 }));
+  it('bots race a full weekend over and under a bridge: qualifying, pit stops, everyone finishes', () => {
+    // An infinity sign: half the field passes under the bridge while the rest go over it.
+    const { track } = bridged(EIGHT, 2600);
     const grid: Difficulty[] = ['hard', 'medium', 'easy', 'hard', 'medium', 'easy'];
     const players = grid.map((d, i) => ({ id: `b${i}`, name: `${d} ${i}`, color: 'red' }));
     const session = new Session(track, { ...DEFAULT_SETTINGS, trackId: 'drawn-test', laps: 4, qualifying: true }, players);
@@ -112,16 +141,80 @@ describe('drawing a circuit', () => {
     expect(session.world.racers.every((r) => r.pit.stops >= 1)).toBe(true);
   }, 120_000);
 
-  it('a track that crosses itself is refused, and says where', () => {
-    const eight: Pt[] = [];
+  /** A track from a drawing, started on the first straight with room for the pits off any bridge. */
+  function bridged(shape: Pt[], length: number, reverse = false): { track: Track; drawnAt: (i: number) => number } {
+    const r = sketchToCircuit(shape, length);
+    expect(r.problems).toEqual([]);
+    const n = r.points.length;
+    const make = (i: number) => new Track(drawnTrackDef({ name: 'x', points: startAt(r.points, i, reverse), bridges: drawnBridges(n, i, reverse), hills: 'gentle', setting: 'country', seed: 4 }));
+    const idx = startCandidates(r.points).find((i) => {
+      const t = make(i);
+      return t.pit && !startOnBridge(t);
+    });
+    expect(idx).toBeDefined();
+    const track = make(idx!);
+    // Where along the drawing (0-1) a sample is: its control point, counted from where the pen started.
+    const drawnAt = (i: number) => {
+      const k = Math.round((track.samples[i].s / track.length) * n);
+      return ((((reverse ? idx! - k : idx! + k) % n) + n) % n) / n;
+    };
+    return { track, drawnAt };
+  }
+
+  it('an infinity sign gets a bridge: the part drawn later goes over', () => {
+    for (const reverse of [false, true]) {
+      const { track, drawnAt } = bridged(EIGHT, 2600, reverse);
+      expect(track.bridges).toHaveLength(1);
+      const b = track.bridges[0];
+      // Wherever the start line went and whichever way it's driven, the later pen stroke is on top.
+      expect(drawnAt(b.upper)).toBeGreaterThan(drawnAt(b.lower));
+      expect(track.samples[b.upper].z - track.samples[b.lower].z).toBeGreaterThan(BRIDGE_HEIGHT - 0.1);
+      expect(track.samples[b.upper].deck).toBe(true);
+      expect(track.samples[b.lower].deck).toBe(false);
+    }
+  });
+
+  it('three roads through one spot stack up: the ground, a bridge, a bridge over both', () => {
+    const { track, drawnAt } = bridged(STAR, 3600);
+    expect(track.bridges).toHaveLength(3);
+    const passes = [...new Set(track.bridges.flatMap((b) => [b.lower, b.upper]))].sort((a, b) => drawnAt(a) - drawnAt(b));
+    expect(passes).toHaveLength(3);
+    const z = passes.map((i) => track.samples[i].z);
+    expect(z[1] - z[0]).toBeGreaterThan(BRIDGE_HEIGHT - 0.1);
+    expect(z[2] - z[1]).toBeGreaterThan(BRIDGE_HEIGHT - 0.1);
+    // Ramps a car can drive.
+    expect(Math.max(...track.samples.map((s) => Math.abs(s.grade)))).toBeLessThan(0.1);
+  });
+
+  it('a hard bot laps over and under the bridges cleanly', () => {
+    for (const [shape, length] of [[EIGHT, 2600], [STAR, 3600]] as const) {
+      expect(cleanLapOn(bridged(shape, length).track)).not.toBeNull();
+    }
+  });
+
+  it('cars on the bridge and on the road under it never touch', () => {
+    const { track } = bridged(EIGHT, 2600);
+    const b = track.bridges[0];
+    const world = new Session(track, { ...DEFAULT_SETTINGS, trackId: 'drawn-x', laps: 3, qualifying: false }, [{ id: 'a', name: 'a', color: 'red' }, { id: 'b', name: 'b', color: 'blue' }]).world;
+    const [a, c] = world.racers.map((r) => r.car);
+    for (const [car, i] of [[a, b.lower], [c, b.upper]] as const) {
+      const s = track.samples[i];
+      Object.assign(car, { x: s.x, y: s.y, heading: Math.atan2(s.ty, s.tx), trackIndex: i });
+    }
+    expect(onOtherStretches(track, a, c)).toBe(true);
+  });
+
+  it('a crossing at a shallow angle is refused, and says where', () => {
+    // Two long sides meeting at ~15 degrees: one road would run along the other under the bridge.
+    const shallow: Pt[] = [];
     for (let k = 0; k < 400; k++) {
       const t = (k / 400) * Math.PI * 2;
-      eight.push([300 * Math.sin(t), 150 * Math.sin(2 * t)]);
+      shallow.push([400 * Math.sin(t), 35 * Math.sin(2 * t)]);
     }
-    const r = sketchToCircuit(eight, 2600);
-    const cross = r.problems.filter((p) => p.kind === 'cross');
-    expect(cross.length).toBeGreaterThan(0);
-    expect(Math.hypot(cross[0].x, cross[0].y)).toBeLessThan(150);
+    const r = sketchToCircuit(shallow, 2600);
+    const bad = r.problems.filter((p) => p.kind === 'shallow');
+    expect(bad.length).toBeGreaterThan(0);
+    expect(Math.hypot(bad[0].x, bad[0].y)).toBeLessThan(150);
   });
 
   it('a scribble or a line is not a circuit', () => {

@@ -18,6 +18,12 @@ export interface TrackDef {
   scenery?: SceneryDef;
   /** Real terrain heights (m) every `step` m of the lap from the start line (scripts/elevation.ts). */
   elevation?: ElevationDef;
+  /**
+   * The track crosses itself (a drawn track): at each crossing, the stretch drawn later goes over
+   * on a bridge. `from` is the control point the pen started at, `reverse` that the lap runs the
+   * other way to the drawing. (Suzuka's crossover landmark works the same, from the start line.)
+   */
+  bridges?: { from: number; reverse?: boolean };
 }
 
 export interface ElevationDef {

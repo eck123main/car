@@ -45,6 +45,10 @@ export function parseTrackDef(data: unknown): TrackDef {
       def.elevation = { step: e.step, heights: e.heights as number[] };
     }
   }
+  if (typeof d.bridges === 'object' && d.bridges !== null) {
+    const b = d.bridges as Record<string, unknown>;
+    if (typeof b.from === 'number' && Number.isInteger(b.from) && b.from >= 0 && b.from < points.length) def.bridges = { from: b.from, ...(b.reverse === true ? { reverse: true } : {}) };
+  }
   return def;
 }
 

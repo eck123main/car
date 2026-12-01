@@ -287,11 +287,22 @@ that drives like the real ones. Four steps:
    (1.8-4.0 km, default 2.6; real ones here are 1.8-4.7). `sketchToCircuit`: the hand's jitter is
    smoothed out, it is scaled to the length, wobbly straights (100 m+ turning under ~12 degrees per
    60 m) are laid straight, no corner is tighter than a 16 m radius (real hairpins here: 15-19 m),
-   parts of the lap closer than 33 m centre to centre are pushed apart. Crossing itself (no bridges),
-   parts still too close, or not a loop are refused, marked with red rings.
-2. **Start line and pits**: click where the line goes (default `bestStart`: two thirds along the
-   longest straight), reverse the direction, pit side (where there is room / left / right). Needs
-   a pit lane (`Track.pit`), so the line must be on a long straight.
+   parts of the lap closer than 33 m centre to centre are pushed apart (except where it crosses itself).
+   **Crossing itself makes a bridge**: the stretch drawn later goes over (`TrackDef.bridges`: the
+   control point the pen started at, and whether the lap runs against the drawing, so moving the
+   start line or reversing never swaps them). Several through one spot stack: ground, 7.5 m, 15 m
+   (`applyElevation` in `track.ts` raises each deck until it clears whatever is under it, higher
+   decks get longer ramps; Suzuka's crossover goes through the same code, unchanged). Refused:
+   crossings flatter than 35 degrees, bridges that can't clear or need ramps over 10% (crossings
+   too close, a loop too tight), parts still too close, not a loop; marked with red rings.
+   Cars on and under a bridge never touch (`onOtherStretches`). 2D: decks with parapets and a
+   shadow (`TrackGraphics.drawDecks`), drawn again over cars underneath; 3D: Suzuka's deck,
+   parapets and pillars.
+2. **Start line and pits**: click where the line goes (default: two thirds along the longest
+   straight with room for the pits, off any bridge, `startCandidates`), reverse the direction, pit
+   side (where there is room / left / right). Needs a pit lane (`Track.pit`), so the line must be
+   on a long straight; the grid and pit lane must be clear of bridges and the roads under them
+   (`startOnBridge`).
 3. **DRS zones**: drag along a straight; up to 3, 150-700 m, never through a corner, detection 100 m
    before (`drsProblem`). Starts with the automatic ones (the longest straights).
 4. **Name, setting** (`SETTINGS`: scenery/flora/sky presets) and **hills** (flat / gentle / hilly:
@@ -300,7 +311,9 @@ Saved in this browser (`f1td.drawnTracks`, up to 30, ids `drawn-<time>`), listed
 practice as "name (drawn)"; online the host sends the whole track file, so friends needn't have it.
 From the list or after saving: Practice, Race bots, Party race, Race friends (lobby). Not in time
 trial (no leaderboards for them). Tests (`sketch.test.ts`): drawn shapes come out within the limits,
-a Hard bot laps one cleanly, bots race a full weekend with stops on one.
+a Hard bot laps one cleanly (an infinity and a three-way star too), the later stroke is on top
+whatever the start and direction, three roads stack, bots race a full weekend with stops over and
+under a bridge.
 
 ## Open road mode
 

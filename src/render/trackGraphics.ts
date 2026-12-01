@@ -60,6 +60,23 @@ interface Chunk {
   kerbs: { path: Path2D; s: number }[];
 }
 
+/** A bridge's deck where the track crosses itself (drawn over the road underneath). */
+interface Deck {
+  /** Road height on it (m): higher decks are drawn over lower ones. */
+  z: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  shadow: Path2D;
+  parapets: Path2D;
+  road: Path2D;
+  edgeLines: Path2D;
+}
+
+/** Parapets either side of a deck: from the road edge out this far (m). */
+const PARAPET = 1.1;
+
 /** Pre-built Path2D shapes for a track, drawn in world metres. */
 export { findBrakeBoards, type BrakeBoard };
 
@@ -78,6 +95,8 @@ export class TrackGraphics {
   private scenery: Scenery | null;
   /** Words painted in the run-off, from the track's 'wallText' landmarks (the game only). */
   private readonly paintings: { x: number; y: number; angle: number; text: string }[] = [];
+  /** Bridges, lowest first. */
+  private readonly decks: Deck[];
 
   /** Redo the scenery's trees from where the real woods are (once the map has loaded). */
   useTreeMap(map: TreeMap): void {
@@ -103,6 +122,8 @@ export class TrackGraphics {
       for (let i = i0; i <= Math.min(i0 + CHUNK, n); i++) part.push(ss[i % n]);
       this.chunks.push(buildChunk(part, track.pit?.side ?? 1));
     }
+
+    this.decks = buildDecks(ss);
 
     // In the game the boards are drawn live (cars knock them flying: trackProps.ts).
     this.brakeBoards = options.scenery ? [] : findBrakeBoards(track);
@@ -248,9 +269,38 @@ export class TrackGraphics {
     ctx.lineWidth = 0.5;
     ctx.strokeStyle = '#e8e8e8';
     for (const c of visible) ctx.stroke(c.pitWall);
+    this.drawDecks(ctx, view);
 
     this.drawBrakeBoards(ctx, view);
     this.drawDrs(ctx);
+  }
+
+  /** Heights of the bridge decks, lowest first (cars under one are drawn before it: see drawDecks). */
+  get deckLevels(): number[] {
+    return this.decks.map((d) => d.z);
+  }
+
+  /**
+   * Bridges over the road underneath: a shadow, the deck and its parapets. The game draws them
+   * again over the cars passing underneath (only decks with z in (above, upTo]).
+   */
+  drawDecks(ctx: CanvasRenderingContext2D, view?: ViewBounds, above = -Infinity, upTo = Infinity): void {
+    for (const d of this.decks) {
+      if (d.z <= above || d.z > upTo) continue;
+      if (view && (d.maxX < view.minX || d.minX > view.maxX || d.maxY < view.minY || d.minY > view.maxY)) continue;
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fill(d.shadow);
+      ctx.fillStyle = COLORS.wall;
+      ctx.fill(d.parapets);
+      ctx.lineWidth = 0.3;
+      ctx.strokeStyle = COLORS.wallEdge;
+      ctx.stroke(d.parapets);
+      ctx.fillStyle = COLORS.asphalt;
+      ctx.fill(d.road);
+      ctx.lineWidth = 0.25;
+      ctx.strokeStyle = COLORS.edgeLine;
+      ctx.stroke(d.edgeLines);
+    }
   }
 
   private drawDrs(ctx: CanvasRenderingContext2D): void {
@@ -305,6 +355,53 @@ export class TrackGraphics {
   }
 
   static readonly backgroundColor = COLORS.outside;
+}
+
+/** One deck per run of bridge samples (a few samples longer each end, so it covers the join). */
+function buildDecks(ss: TrackSample[]): Deck[] {
+  const n = ss.length;
+  const out: Deck[] = [];
+  const start = ss.findIndex((t) => !t.deck);
+  if (start < 0) return out;
+  for (let k = 0; k < n; k++) {
+    const i = (start + k) % n;
+    if (!ss[i].deck || ss[(i - 1 + n) % n].deck) continue;
+    let len = 0;
+    while (len < n && ss[(i + len) % n].deck) len++;
+    const run: TrackSample[] = [];
+    for (let j = -3; j < len + 3; j++) run.push(ss[(((i + j) % n) + n) % n]);
+    const shadow = new Path2D();
+    const parapets = new Path2D();
+    const road = new Path2D();
+    const edgeLines = new Path2D();
+    const out1 = (t: TrackSample, side: Side) => edge(t, side, t.halfWidth + PARAPET);
+    // The shadow falls a little to one side (light from the top left), as far as the deck is high.
+    const h = Math.max(...run.map((t) => t.z - t.ground));
+    const sx = 0.12 * h;
+    const sy = 0.18 * h;
+    const shifted = (f: (t: TrackSample) => Pt) => (t: TrackSample): Pt => {
+      const [x, y] = f(t);
+      return [x + sx, y + sy];
+    };
+    strip(shadow, run, shifted((t) => out1(t, 'R')), shifted((t) => out1(t, 'L')));
+    strip(parapets, run, (t) => out1(t, 'R'), (t) => out1(t, 'L'));
+    strip(road, run, (t) => edge(t, 'R', t.halfWidth), (t) => edge(t, 'L', t.halfWidth));
+    for (const side of ['R', 'L'] as Side[]) polyline(edgeLines, run, (t) => edge(t, side, t.halfWidth - 0.4));
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const t of run) {
+      for (const [x, y] of [out1(t, 'R'), out1(t, 'L')]) {
+        minX = Math.min(minX, x - 1);
+        minY = Math.min(minY, y - 1);
+        maxX = Math.max(maxX, x + sx + 1);
+        maxY = Math.max(maxY, y + sy + 1);
+      }
+    }
+    out.push({ z: Math.max(...run.map((t) => t.z)), minX, minY, maxX, maxY, shadow, parapets, road, edgeLines });
+  }
+  return out.sort((a, b) => a.z - b.z);
 }
 
 function merge(chunks: Chunk[], layer: 'runoff' | 'gravel' | 'asphalt' | 'pitLane'): Path2D {

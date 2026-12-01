@@ -1330,7 +1330,8 @@ export class GameScreen {
       drawItemBoxes(ctx, items, this.driver.now());
       drawDrops(ctx, items, this.driver.meId, this.driver.now());
     }
-    drawProps(ctx, gfx.props, this.camera.bounds(canvas.width, canvas.height, dpr));
+    const view = this.camera.bounds(canvas.width, canvas.height, dpr);
+    drawProps(ctx, gfx.props, view);
     drawDebris(ctx, world.debris, world.racers, world.time);
     const ghosts = session?.phase === 'qualifying';
     // Time trial ghosts, under the real cars.
@@ -1344,8 +1345,21 @@ export class GameScreen {
     // with no contact, and cars in the pits (which never touch anyone).
     const noContact = !!session?.noContact && session.phase !== 'qualifying';
     const passing = overlapping(world.racers, poses, (a, b) => noContact || a.pit.phase !== 'out' || b.pit.phase !== 'out');
-    // Draw other cars first so the local car is always on top.
-    for (const r of [...world.racers.filter((r) => r !== me), me]) {
+    // Draw other cars first so the local car is always on top. Where the track crosses itself,
+    // cars under a bridge go first and the deck is drawn again over them.
+    const decks = gfx.graphics.deckLevels;
+    const level = (r: Racer) => {
+      if (!decks.length || r.car.trackIndex === null) return 0;
+      const z = world.track.samples[r.car.trackIndex]?.z ?? 0;
+      return decks.filter((d) => d < z + 2).length;
+    };
+    const order = [...world.racers.filter((r) => r !== me), me].map((r) => ({ r, level: level(r) })).sort((a, b) => a.level - b.level);
+    let drawnTo = 0;
+    for (const { r, level: lv } of order) {
+      if (lv > drawnTo) {
+        gfx.graphics.drawDecks(ctx, view, decks[drawnTo - 1] ?? -Infinity, decks[lv - 1]);
+        drawnTo = lv;
+      }
       const p = poses.get(r.id)!;
       // Ghosts: everyone in qualifying, and cars parked after finishing (others pass through them).
       const parked = r.frozen && (session?.phase === 'race' || session?.phase === 'finished');

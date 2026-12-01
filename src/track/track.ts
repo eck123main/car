@@ -122,9 +122,17 @@ export class Track {
     this.fixWallOwnership();
     this.drsZones = def.drsZones ?? findDrsZones(this.samples, this.length);
     this.scenery = def.scenery ?? null;
-    applyElevation(this.samples, def.elevation, !!def.scenery?.landmarks?.some((l) => l.type === 'crossover'));
+    // Which stretch goes over where the track crosses itself: the later one, counted from where
+    // a drawn track's pen started (and the way it was drawn), or from the start line (Suzuka).
+    const over = def.bridges ?? (def.scenery?.landmarks?.some((l) => l.type === 'crossover') ? { from: 0 } : null);
+    const from = over ? ((over.from % def.points.length) / def.points.length) * this.length : 0;
+    const order = over ? (s: number) => (over.reverse ? this.forwardDistance(s, from) : this.forwardDistance(from, s)) : null;
+    this.bridges = applyElevation(this.samples, def.elevation, order);
     this.hilly = this.samples.some((s) => s.grade !== 0);
   }
+
+  /** Where the track crosses itself, with a bridge over (see applyElevation). */
+  readonly bridges: Bridge[];
 
   /** Track has hills (otherwise slope() is always null). */
   readonly hilly: boolean;
@@ -577,17 +585,63 @@ function buildSamples(pts: Pt[], halfWidth: number): TrackSample[] {
   return samples;
 }
 
-/** Steepest bridge ramp and how high the deck is (m), where the track crosses itself (Suzuka). */
-const BRIDGE_HEIGHT = 7.5;
+/** How high a bridge's deck is over the road underneath (m), and its ramps: flat this far either side, down to the ground by RAMP_END. */
+export const BRIDGE_HEIGHT = 7.5;
 const RAMP_FLAT = 40;
 const RAMP_END = 230;
+/** Two stretches crossing must be this many samples apart along the lap. */
+const CROSS_APART = 60;
+
+/** Where the track crosses itself: the samples on the road underneath and on the bridge over it. */
+export interface Bridge {
+  lower: number;
+  upper: number;
+}
+
+/**
+ * Where the centreline crosses itself, each crossing once, as the nearest pair of samples
+ * (`order` says which stretch came first: that one stays underneath).
+ */
+function findCrossings(samples: TrackSample[], order: (s: number) => number): Bridge[] {
+  const n = samples.length;
+  const out: Bridge[] = [];
+  const dist = (i: number, j: number) => {
+    const a = samples[((i % n) + n) % n];
+    const b = samples[((j % n) + n) % n];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  const o = (p: TrackSample, q: TrackSample, r: TrackSample) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  for (let i = 0; i < n; i++) {
+    const a = samples[i];
+    const b = samples[(i + 1) % n];
+    for (let j = i + CROSS_APART; j < n; j++) {
+      if (n - (j - i) < CROSS_APART) continue;
+      const c = samples[j];
+      const d = samples[(j + 1) % n];
+      if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x)) continue;
+      if (Math.max(a.y, b.y) < Math.min(c.y, d.y) || Math.max(c.y, d.y) < Math.min(a.y, b.y)) continue;
+      if (o(a, b, c) * o(a, b, d) >= 0 || o(c, d, a) * o(c, d, b) >= 0) continue;
+      // The nearest pair of samples there.
+      let best = { i, j, d: dist(i, j) };
+      for (let p = -3; p <= 4; p++) for (let q = -3; q <= 4; q++) if (dist(i + p, j + q) < best.d) best = { i: i + p, j: j + q, d: dist(i + p, j + q) };
+      const bi = ((best.i % n) + n) % n;
+      const bj = ((best.j % n) + n) % n;
+      const near = (x: number, y: number) => Math.min(Math.abs(x - y), n - Math.abs(x - y)) < 10;
+      if (out.some((x) => (near(x.lower, bi) && near(x.upper, bj)) || (near(x.lower, bj) && near(x.upper, bi)))) continue;
+      const first = order(samples[bi].s) <= order(samples[bj].s);
+      out.push(first ? { lower: bi, upper: bj } : { lower: bj, upper: bi });
+    }
+  }
+  return out;
+}
 
 /**
  * Heights along the lap: the real terrain (interpolated from the track file), plus a bridge
- * where the track crosses itself: the later stretch goes over, the earlier one under. Then the
- * slope and its change at every sample, which the car physics uses.
+ * wherever the track crosses itself: the stretch that comes later in `order` goes over (Suzuka:
+ * later in the lap; a drawn track: drawn later). Where several cross at one spot they stack,
+ * each a deck higher. Then the slope and its change at every sample, which the car physics uses.
  */
-function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefined, crossover: boolean): void {
+function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefined, order: ((s: number) => number) | null): Bridge[] {
   const n = samples.length;
   if (elevation) {
     // A cubic B-spline through the heights: smooth slope and smooth change of slope, so a
@@ -606,35 +660,50 @@ function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefi
         ((1 - t) ** 3 * p(i - 1) + (3 * t3 - 6 * t2 + 4) * p(i) + (-3 * t3 + 3 * t2 + 3 * t + 1) * p(i + 1) + t3 * p(i + 2)) / 6;
     }
   }
-  if (crossover) {
-    let best = { d: Infinity, i: 0, j: 0 };
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 60; j < n; j++) {
-        if (n - (j - i) < 60) continue;
-        const d = Math.hypot(samples[i].x - samples[j].x, samples[i].y - samples[j].y);
-        if (d < best.d) best = { d, i, j };
-      }
-    }
-    if (best.d < 5) {
-      const lower = samples[best.i];
-      // Over the lower road's terrain, whatever the upper one's ground does.
-      const deckHeight = lower.ground + BRIDGE_HEIGHT;
-      const lowerReach = Math.max(lower.wallL, lower.wallR) + 6;
-      const reach = Math.ceil(RAMP_END / SAMPLE_SPACING);
+  const bridges = order ? findCrossings(samples, order) : [];
+  if (bridges.length && order) {
+    const at = (i: number) => samples[((i % n) + n) % n];
+    // Each bridge's deck height, raised until it clears whatever is underneath (which may be a
+    // bridge itself); the earliest-drawn first, so a stack settles in a few rounds.
+    bridges.sort((a, b) => order(samples[a.upper].s) - order(samples[b.upper].s));
+    const decks = new Map<number, number>();
+    const ramps = (upper: number, deck: number, f: (s: TrackSample, smooth: number) => void) => {
+      const rise = deck - samples[upper].ground;
+      // Higher decks get longer ramps, so the climb stays about as steep.
+      const end = RAMP_FLAT + (RAMP_END - RAMP_FLAT) * Math.max(1, rise / 9);
+      const reach = Math.ceil(end / SAMPLE_SPACING);
       for (let k = -reach; k <= reach; k++) {
-        const s = samples[(((best.j + k) % n) + n) % n];
         const d = Math.abs(k) * SAMPLE_SPACING;
-        const t = d <= RAMP_FLAT ? 1 : Math.max(0, (RAMP_END - d) / (RAMP_END - RAMP_FLAT));
-        const smooth = t * t * (3 - 2 * t);
-        s.z = Math.max(s.ground, s.ground + (deckHeight - s.ground) * smooth);
+        const t = d <= RAMP_FLAT ? 1 : Math.max(0, (end - d) / (end - RAMP_FLAT));
+        f(at(upper + k), t * t * (3 - 2 * t));
+      }
+    };
+    for (let round = 0; round < 12; round++) {
+      for (const s of samples) s.z = s.ground;
+      for (const [upper, deck] of decks) ramps(upper, deck, (s, smooth) => (s.z = Math.max(s.z, s.ground + (deck - s.ground) * smooth)));
+      let changed = false;
+      for (const b of bridges) {
+        // Over the road underneath as it stands, whatever the upper one's ground does.
+        const need = samples[b.lower].z + BRIDGE_HEIGHT;
+        if ((decks.get(b.upper) ?? -Infinity) < need - 0.01) {
+          decks.set(b.upper, need);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    for (const b of bridges) {
+      const lower = samples[b.lower];
+      const lowerReach = Math.max(lower.wallL, lower.wallR) + 6;
+      ramps(b.upper, decks.get(b.upper)!, (s) => {
         const across = Math.abs((s.x - lower.x) * lower.nx + (s.y - lower.y) * lower.ny);
         const along = Math.abs((s.x - lower.x) * lower.tx + (s.y - lower.y) * lower.ty);
-        s.deck = across < lowerReach + Math.max(s.wallL, s.wallR) && along < 40;
-      }
+        if (across < lowerReach + Math.max(s.wallL, s.wallR) && along < 40) s.deck = true;
+      });
     }
   }
   const z = (i: number) => samples[((i % n) + n) % n].z;
-  if (!samples.some((s) => s.z !== 0)) return;
+  if (!samples.some((s) => s.z !== 0)) return bridges;
   // The road's vertical curve over ~80 m: real dips and crests, not the small bumps of the
   // terrain data (at 300 km/h those made the car's grip pulse up and down).
   const raw = samples.map((_, i) => (z(i + 15) - 2 * z(i) + z(i - 15)) / (15 * SAMPLE_SPACING) ** 2);
@@ -643,6 +712,7 @@ function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefi
     s.grade = (z(i + 3) - z(i - 3)) / (6 * SAMPLE_SPACING);
     s.vcurv = vcurv[i];
   });
+  return bridges;
 }
 
 /**

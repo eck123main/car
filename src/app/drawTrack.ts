@@ -1,5 +1,5 @@
-import { Track } from '../track/track';
-import { SETTINGS, SKETCH, bestStart, drawnTrackDef, drsProblem, drsZone, nearestPoint, sketchToCircuit, startAt, type Hills, type Pt, type SketchResult } from '../track/sketch';
+import { Track, type TrackSample } from '../track/track';
+import { SETTINGS, SKETCH, drawnBridges, drawnTrackDef, drsProblem, drsZone, nearestPoint, sketchToCircuit, startAt, startCandidates, startOnBridge, type Hills, type Pt, type SketchResult } from '../track/sketch';
 import type { DrsZone, TrackDef } from '../track/types';
 import { deleteSavedTrack, saveTrack, savedTracks } from '../tracks/drawn';
 import { circuitSvg } from './home';
@@ -105,7 +105,7 @@ const STEP_TITLES: Record<Step, string> = {
 };
 
 const STEP_HELP: Record<Step, string> = {
-  1: 'Draw it in one go: put the pen down anywhere, go round, and finish where you started. Draw the direction you want to race. Straights, hairpins, chicanes, zigzags: anything that doesn’t cross itself.',
+  1: 'Draw it in one go: put the pen down anywhere, go round, and finish where you started. Draw the direction you want to race. Straights, hairpins, chicanes, zigzags. Crossing over is fine: the part you draw later goes over on a bridge (cross the same spot again and it goes over both).',
   2: 'Click the track where the start/finish line goes: a long straight, with room for the grid behind it and the pit lane beside it.',
   3: `Drag along a straight to make a DRS zone (${SKETCH.minDrsLength}-${SKETCH.maxDrsLength} m, up to ${SKETCH.maxDrsZones}). Detection is ${SKETCH.drsDetect} m before each one.`,
   4: 'Give it a name and a setting, then save it and drive.',
@@ -141,8 +141,9 @@ function showDrawer(a: DesignerActions): void {
   let cache: { key: string; track: Track } | null = null;
   const points = (): Pt[] => (st.result ? startAt(st.result.points, st.startIdx, st.reverse) : []);
   const zonesFor = (track: Track): DrsZone[] => st.zones.map((z) => drsZone(track, z.start, z.end));
+  const bridges = () => drawnBridges(st.result?.points.length ?? 1, st.startIdx, st.reverse);
   const def = (withZones: boolean): TrackDef => {
-    const base: TrackDef = { name: st.name, width: SKETCH.width, points: points(), pit: st.pitSide === 'auto' ? undefined : { side: st.pitSide } };
+    const base: TrackDef = { name: st.name, width: SKETCH.width, points: points(), pit: st.pitSide === 'auto' ? undefined : { side: st.pitSide }, bridges: bridges() };
     const L = st.result?.length ?? 1;
     if (withZones) base.drsZones = st.zones.map((z) => ({ detect: (z.start - SKETCH.drsDetect + L) % L, start: z.start, end: z.end }));
     return base;
@@ -261,6 +262,50 @@ function showDrawer(a: DesignerActions): void {
       const d = t.samples[Math.floor(z.detect / step) % n];
       tick(d.x, d.y, d.nx, d.ny, roadW * 0.75, '#ffffff', 2);
     }
+    // Bridges over the road underneath: the deck and its parapets, lowest first, with a shadow.
+    const n0 = t.samples.length;
+    const decks: TrackSample[][] = [];
+    let run: TrackSample[] = [];
+    for (let k = 0; k <= n0; k++) {
+      const s = t.samples[k % n0];
+      if (s.deck && k < n0) run.push(s);
+      else if (run.length) {
+        decks.push(run);
+        run = [];
+      }
+    }
+    if (decks.length > 1 && t.samples[0].deck && t.samples[n0 - 1].deck) decks[0] = [...decks.pop()!, ...decks[0]];
+    decks.sort((p, q) => p[0].z - q[0].z);
+    for (const deck of decks) {
+      const line = deck.map((s) => px(s.x, s.y));
+      ctx.lineCap = 'butt';
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.lineWidth = roadW * 1.5;
+      ctx.save();
+      ctx.translate(3, 4);
+      strokePath(line, false);
+      ctx.stroke();
+      ctx.restore();
+      ctx.strokeStyle = '#d9dde3';
+      ctx.lineWidth = roadW * 1.35;
+      strokePath(line, false);
+      ctx.stroke();
+      ctx.strokeStyle = '#4a4d55';
+      ctx.lineWidth = roadW;
+      strokePath(line, false);
+      ctx.stroke();
+      // Its own DRS stripe, back on top.
+      ctx.strokeStyle = '#2ecc40';
+      ctx.lineWidth = Math.max(2, roadW * 0.45);
+      for (const z of t.drsZones) {
+        const inZone = deck.filter((s) => t.inRange(s.s, z.start, z.end));
+        if (inZone.length > 1) {
+          strokePath(inZone.map((s) => px(s.x, s.y)), false);
+          ctx.stroke();
+        }
+      }
+      ctx.lineCap = 'round';
+    }
     // Start/finish: a chequered bar, an arrow for the direction.
     const s0 = t.samples[0];
     tick(s0.x, s0.y, s0.nx, s0.ny, roadW * 0.85, '#ffffff', 4);
@@ -375,11 +420,25 @@ function showDrawer(a: DesignerActions): void {
   };
 
   // ---------- Steps.
+  /** The best start line with room for the pits, off any bridge (else simply the longest straight). */
+  const pickStart = (): number => {
+    const r = st.result;
+    if (!r?.points.length) return 0;
+    const spots = startCandidates(r.points);
+    if (!r.problems.length) {
+      for (const idx of spots.slice(0, 8)) {
+        const t = new Track({ ...def(false), points: startAt(r.points, idx, st.reverse), bridges: drawnBridges(r.points.length, idx, st.reverse) });
+        if (t.pit && !startOnBridge(t)) return idx;
+      }
+    }
+    return spots[0] ?? 0;
+  };
+
   const process = (): void => {
     if (st.stroke.length < 2) return;
     st.result = sketchToCircuit(st.stroke, st.length);
-    st.startIdx = st.result.points.length ? bestStart(st.result.points) : 0;
     st.reverse = false;
+    st.startIdx = pickStart();
     st.zones = [];
     st.zonesSet = false;
   };
@@ -420,9 +479,13 @@ function showDrawer(a: DesignerActions): void {
       const r = st.result;
       if (!r) say(st.stroke.length ? '' : 'Tip: a big drawing is easier: use the whole box.');
       else if (r.problems.some((p) => p.kind === 'short')) say("That isn't a loop: draw all the way round, back to where you started.", true);
-      else if (r.problems.some((p) => p.kind === 'cross')) say('The track crosses itself (red rings). Circuits here have no bridges: draw it again without crossing.', true);
+      else if (r.problems.some((p) => p.kind === 'shallow')) say(`Two parts cross at too flat an angle (red rings): cross more squarely (${SKETCH.minCrossAngle}° or more), so one road goes over the other, not along it.`, true);
+      else if (r.problems.some((p) => p.kind === 'bridge')) say("A bridge can't go there (red rings): crossings too close together, or a loop too tight to climb over itself. Spread them out, or make the lap longer.", true);
       else if (r.problems.length) say('Parts of the track run into each other (red rings). Draw them further apart, or make the lap longer.', true);
-      else say(`Looks good: ${(r.length / 1000).toFixed(2)} km. Draw again to start over, or go on.`);
+      else {
+        const b = t?.bridges.length ?? 0;
+        say(`Looks good: ${(r.length / 1000).toFixed(2)} km${b ? `, ${b} bridge${b === 1 ? '' : 's'}` : ''}. Draw again to start over, or go on.`);
+      }
       next.disabled = !t;
     } else if (st.step === 2) {
       const reverse = el('button', { class: 'small', style: 'margin:0', onclick: () => ((st.reverse = !st.reverse), update()) }, st.reverse ? 'Reversed' : 'Reverse');
@@ -431,12 +494,13 @@ function showDrawer(a: DesignerActions): void {
         st.pitSide = side.value as DrawState['pitSide'];
         update();
       };
-      const best = el('button', { class: 'small', style: 'margin:0', onclick: () => ((st.startIdx = bestStart(st.result!.points)), update()) }, 'Best spot');
+      const best = el('button', { class: 'small', style: 'margin:0', onclick: () => ((st.startIdx = pickStart()), update()) }, 'Best spot');
       controls.append(...sliderRow('Driving direction (yellow arrow)', reverse), ...sliderRow('Pit lane', side), ...sliderRow('Start line', best));
       if (!t) say('', false);
       else if (!t.pit) say('No room for a pit lane here: it needs a long straight (and room on one side). Click another straight, or try the other side.', true);
+      else if (startOnBridge(t)) say('The grid and the pit lane must be on the ground, away from bridges and the roads under them. Click another straight.', true);
       else say(`Pit lane on the ${t.pit.side > 0 ? 'right' : 'left'}, ${Math.round(t.forwardDistance(t.pit.entry, t.pit.exit))} m long.`);
-      next.disabled = !t?.pit;
+      next.disabled = !t?.pit || startOnBridge(t);
     } else if (st.step === 3) {
       const auto = el('button', { class: 'small', style: 'margin:0', onclick: () => ((st.zones = autoZones()), (st.zonesSet = true), update()) }, 'Automatic');
       const clear = el('button', { class: 'small', style: 'margin:0', onclick: () => ((st.zones = []), (st.zonesSet = true), update()) }, 'Remove all');
@@ -491,6 +555,7 @@ function showDrawer(a: DesignerActions): void {
       const out = drawnTrackDef({
         name,
         points: points(),
+        bridges: bridges(),
         pit: st.pitSide === 'auto' ? undefined : { side: st.pitSide },
         drsZones: zonesFor(track()!),
         hills: st.hills,

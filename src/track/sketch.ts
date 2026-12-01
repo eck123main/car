@@ -1,10 +1,12 @@
-import { Track } from './track';
+import { BRIDGE_HEIGHT, Track } from './track';
 import type { DrsZone, ElevationDef, PitDef, SceneryDef, TrackDef } from './types';
 
 /**
  * "Draw a track": a freehand outline becomes a circuit that drives like the real ones.
  * The stroke is evened out, scaled to the lap length asked for, its wobbly straights made
  * straight, corners no tighter than real hairpins, and parts that run too close pushed apart.
+ * Where it crosses itself, the stretch drawn later goes over on a bridge (several at one spot
+ * stack up, see Track's applyElevation).
  * Then the player picks the start line, the pit side and the DRS zones within the same limits
  * the real circuits keep. Pure geometry: tested in sketch.test.ts, drawn by app/drawTrack.ts.
  */
@@ -26,6 +28,8 @@ export const SKETCH = {
   maxDrsLength: 700,
   /** Detection is this far before the zone opens (as on the real circuits' files). */
   drsDetect: 100,
+  /** Shallowest crossing (degrees): any flatter and the two roads run alongside each other under the bridge. */
+  minCrossAngle: 35,
 } as const;
 
 /** Spacing (m) the loop is worked on at, and of the control points handed to the track. */
@@ -33,7 +37,8 @@ const STEP = 4;
 const CONTROL_STEP = 12;
 
 export interface SketchProblem {
-  kind: 'cross' | 'close' | 'short';
+  /** shallow: crossing at too flat an angle; bridge: crossings too close together (or a loop too tight) to bridge. */
+  kind: 'shallow' | 'bridge' | 'close' | 'short';
   x: number;
   y: number;
 }
@@ -199,7 +204,7 @@ function limitCurvature(p: Pt[], minRadius: number, rounds = 300): Pt[] {
 }
 
 /** Pairs of points far apart round the lap but close on the ground (closer than `gap`). */
-function closePairs(p: Pt[], gap: number): [number, number, number][] {
+function closePairs(p: Pt[], gap: number, skip: (i: number, j: number) => boolean = () => false): [number, number, number][] {
   const n = p.length;
   const cell = gap;
   const grid = new Map<string, number[]>();
@@ -223,7 +228,7 @@ function closePairs(p: Pt[], gap: number): [number, number, number][] {
           const apart = Math.min(j - i, n - (j - i));
           if (apart < minApart) continue;
           const d = Math.hypot(p[j][0] - q[0], p[j][1] - q[1]);
-          if (d < gap) out.push([i, j, d]);
+          if (d < gap && !skip(i, j)) out.push([i, j, d]);
         }
       }
     }
@@ -235,8 +240,10 @@ function closePairs(p: Pt[], gap: number): [number, number, number][] {
 function separate(p: Pt[], gap: number, rounds = 80): Pt[] {
   let out = p.map((q) => [...q] as Pt);
   const n = out.length;
+  // Where the lap crosses itself the two roads meet on purpose (a bridge): leave them be.
+  const skip = nearCrossing(crossings(out), n, gap);
   for (let r = 0; r < rounds; r++) {
-    const pairs = closePairs(out, gap * 1.04);
+    const pairs = closePairs(out, gap * 1.04, skip);
     if (!pairs.length) break;
     const push = out.map(() => [0, 0, 0]);
     for (const [i, j, d] of pairs) {
@@ -278,10 +285,19 @@ function segmentsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
   return d1 * d2 < 0 && d3 * d4 < 0;
 }
 
-/** Where the loop crosses itself (no bridges: every crossing is a problem). */
-function crossings(p: Pt[]): Pt[] {
+interface Crossing {
+  i: number;
+  j: number;
+  x: number;
+  y: number;
+  /** Sine of the angle between the two roads. */
+  sin: number;
+}
+
+/** Where the loop crosses itself (each becomes a bridge). */
+function crossings(p: Pt[]): Crossing[] {
   const n = p.length;
-  const out: Pt[] = [];
+  const out: Crossing[] = [];
   for (let i = 0; i < n; i++) {
     const a = p[i];
     const b = p[(i + 1) % n];
@@ -291,10 +307,30 @@ function crossings(p: Pt[]): Pt[] {
       const d = p[(j + 1) % n];
       if (Math.max(a[0], b[0]) < Math.min(c[0], d[0]) || Math.max(c[0], d[0]) < Math.min(a[0], b[0])) continue;
       if (Math.max(a[1], b[1]) < Math.min(c[1], d[1]) || Math.max(c[1], d[1]) < Math.min(a[1], b[1])) continue;
-      if (segmentsCross(a, b, c, d)) out.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+      if (!segmentsCross(a, b, c, d)) continue;
+      // The angle over a few points either side, not the hand's last wobble.
+      const dir = (k: number) => {
+        const u = p[wrap(k - 3, n)];
+        const v = p[wrap(k + 4, n)];
+        const l = Math.hypot(v[0] - u[0], v[1] - u[1]) || 1;
+        return [(v[0] - u[0]) / l, (v[1] - u[1]) / l];
+      };
+      const [ux, uy] = dir(i);
+      const [vx, vy] = dir(j);
+      out.push({ i, j, x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, sin: Math.abs(ux * vy - uy * vx) });
     }
   }
   return out;
+}
+
+/**
+ * Pairs of points (i, j) that are close only because their roads cross there: each within
+ * reach of the crossing, which is longer the shallower the crossing.
+ */
+function nearCrossing(cs: Crossing[], n: number, gap: number): (i: number, j: number) => boolean {
+  const apart = (a: number, b: number) => Math.min(Math.abs(a - b), n - Math.abs(a - b));
+  const reach = cs.map((c) => Math.ceil(gap / Math.max(0.3, c.sin) / STEP) + 3);
+  return (i, j) => cs.some((c, k) => (apart(i, c.i) <= reach[k] && apart(j, c.j) <= reach[k]) || (apart(i, c.j) <= reach[k] && apart(j, c.i) <= reach[k]));
 }
 
 /**
@@ -329,12 +365,36 @@ export function sketchToCircuit(stroke: Pt[], length: number = SKETCH.defaultLen
     p = resampleLoop(scaleTo(smoothLoop(p, 0.8), L), n);
   }
   p = limitCurvature(p, SKETCH.minRadius * 1.05);
+  const cross = crossings(p);
+  const minSin = Math.sin((SKETCH.minCrossAngle * Math.PI) / 180);
   const problems: SketchProblem[] = [
-    ...crossings(p).map(([x, y]) => ({ kind: 'cross' as const, x, y })),
-    ...dedupe(closePairs(p, SKETCH.minGap * 0.9).map(([i, j]) => [(p[i][0] + p[j][0]) / 2, (p[i][1] + p[j][1]) / 2] as Pt)).map(([x, y]) => ({ kind: 'close' as const, x, y })),
+    ...cross.filter((c) => c.sin < minSin).map((c) => ({ kind: 'shallow' as const, x: c.x, y: c.y })),
+    ...dedupe(closePairs(p, SKETCH.minGap * 0.9, nearCrossing(cross, p.length, SKETCH.minGap * 0.9)).map(([i, j]) => [(p[i][0] + p[j][0]) / 2, (p[i][1] + p[j][1]) / 2] as Pt)).map(([x, y]) => ({ kind: 'close' as const, x, y })),
   ];
   const points = resampleLoop(p, Math.round(perimeter(p) / CONTROL_STEP));
+  if (cross.length && !problems.length) problems.push(...bridgeProblems(points));
   return { points, length: perimeter(points), problems };
+}
+
+/** Steepest a bridge's ramp may be (rise per metre; Eau Rouge is ~0.17 at full size). */
+const MAX_RAMP = 0.1;
+
+/**
+ * Every crossing must get a bridge that clears the road underneath, on ramps a car can drive:
+ * crossings too close together along a stretch, or a loop too tight to climb out of, can't.
+ */
+function bridgeProblems(points: Pt[]): SketchProblem[] {
+  const track = new Track({ name: '', width: SKETCH.width, points, bridges: { from: 0 } });
+  const ss = track.samples;
+  const n = ss.length;
+  const bad: Pt[] = [];
+  for (const b of track.bridges) {
+    const lower = ss[b.lower];
+    let steep = false;
+    for (let k = -200; k <= 200 && !steep; k++) steep = Math.abs(ss[(((b.upper + k) % n) + n) % n].grade) > MAX_RAMP;
+    if (ss[b.upper].z - lower.z < BRIDGE_HEIGHT - 0.5 || steep) bad.push([lower.x, lower.y]);
+  }
+  return dedupe(bad).map(([x, y]) => ({ kind: 'bridge' as const, x, y }));
 }
 
 /** One marker per place (points within 40 m count as one). */
@@ -357,12 +417,17 @@ export function startAt(points: Pt[], index: number, reverse = false): Pt[] {
  * the grid has straight road behind it and the pit lane room either side.
  */
 export function bestStart(points: Pt[]): number {
+  return startCandidates(points)[0] ?? 0;
+}
+
+/** Start line spots, best first: two thirds along each straight, the longest first. */
+export function startCandidates(points: Pt[]): number[] {
   const n = points.length;
   const span = Math.max(1, Math.round(16 / CONTROL_STEP));
   const straight = points.map((_, i) => curvatureAt(points, i, span) < 1 / 150);
   const first = straight.indexOf(false);
-  if (first < 0) return 0;
-  let best = { at: 0, len: 0 };
+  if (first < 0) return [0];
+  const runs: { at: number; len: number }[] = [];
   let k = 0;
   while (k < n) {
     const i = wrap(first + k, n);
@@ -372,10 +437,32 @@ export function bestStart(points: Pt[]): number {
     }
     let len = 0;
     while (len < n && straight[wrap(i + len, n)]) len++;
-    if (len > best.len) best = { at: i, len };
+    runs.push({ at: i, len });
     k += len;
   }
-  return wrap(best.at + Math.floor((best.len * 2) / 3), n);
+  return runs.sort((a, b) => b.len - a.len).map((r) => wrap(r.at + Math.floor((r.len * 2) / 3), n));
+}
+
+/** The pen started at control point 0: where that is once the lap starts at `startIdx` (maybe reversed). */
+export function drawnBridges(count: number, startIdx: number, reverse: boolean): { from: number; reverse?: boolean } {
+  return reverse ? { from: wrap(startIdx, count), reverse: true } : { from: wrap(count - startIdx, count) };
+}
+
+/** The grid, the line and the pit lane must be on the ground, clear of bridges and the roads under them. */
+export function startOnBridge(track: Track): boolean {
+  if (!track.bridges.length) return false;
+  const L = track.length;
+  const ss = track.samples;
+  const near = (s: number) => {
+    if (track.inRange(s, L - 170, 30)) return true;
+    const pit = track.pit;
+    return pit !== null && track.inRange(s, pit.entry - 20, pit.exit + 20);
+  };
+  for (const b of track.bridges) {
+    for (let k = -20; k <= 20; k++) if (near(ss[(((b.lower + k) % ss.length) + ss.length) % ss.length].s)) return true;
+  }
+  // The bridge and its ramps.
+  return ss.some((s) => s.z - s.ground > 0.3 && near(s.s));
 }
 
 /** Nearest control point to (x, y). */
@@ -453,6 +540,8 @@ export function drsZone(track: Track, start: number, end: number): DrsZone {
 export interface DrawnOptions {
   name: string;
   points: Pt[];
+  /** Which stretch goes over where it crosses itself (drawnBridges). */
+  bridges?: { from: number; reverse?: boolean };
   pit?: PitDef;
   drsZones?: DrsZone[];
   hills: Hills;
@@ -462,7 +551,7 @@ export interface DrawnOptions {
 
 /** The track file for a drawn circuit (heights fitted to its real length). */
 export function drawnTrackDef(o: DrawnOptions): TrackDef {
-  const base: TrackDef = { name: o.name, width: SKETCH.width, points: o.points, pit: o.pit, drsZones: o.drsZones };
+  const base: TrackDef = { name: o.name, width: SKETCH.width, points: o.points, pit: o.pit, drsZones: o.drsZones, ...(o.bridges ? { bridges: o.bridges } : {}) };
   const length = new Track(base).length;
   const scenery = SETTINGS.find((s) => s.id === o.setting)?.scenery ?? SETTINGS[0].scenery;
   return { ...base, scenery: { ...scenery }, elevation: makeElevation(length, o.hills, o.seed) };
