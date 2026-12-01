@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { Track } from '../track/track';
 import { loadTreeMap } from '../track/treeMap';
 import { REAL_TRACK_IDS, TRACKS } from '../tracks';
+import { savedTrackDef } from '../tracks/drawn';
 import { View3D } from '../render3d/view3d';
 
 const out = document.getElementById('out')!;
@@ -124,7 +125,8 @@ async function run(): Promise<void> {
   const report: Record<string, Clash[]> = {};
   const lines: string[] = [];
   for (const id of ids) {
-    const track = new Track(TRACKS[id]);
+    // Drawn tracks (saved in this browser) too: ?tracks=drawn-...
+    const track = new Track(TRACKS[id] ?? savedTrackDef(id)!);
     const trees = await loadTreeMap(track.name, TRACKS);
     const view = new View3D(track, trees);
     const v = view as unknown as Record<string, { group: THREE.Object3D }>;
