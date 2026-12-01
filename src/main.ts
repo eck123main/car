@@ -243,7 +243,8 @@ function drawTrack(name: string): void {
   stopGame();
   showTrackDesigner({
     onDrive: (id, how) => {
-      if (how === 'practice') practice(name, id);
+      // Straight into the car (the class last driven): no menus in between.
+      if (how === 'practice') drivePractice(name, savedClass(), id);
       else if (how === 'bots') void host(name, true, 'classic', id);
       else if (how === 'party') void host(name, true, 'party', id);
       else void host(name, false, 'classic', id);

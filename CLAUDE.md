@@ -282,7 +282,7 @@ alone: DRS free in every zone, ERS, no other cars.
 
 "Draw a track" on the welcome screen (`src/app/drawTrack.ts`, geometry in `src/track/sketch.ts`,
 saved list in `src/tracks/drawn.ts`): outline a circuit freehand in a box, and it is made into one
-that drives like the real ones. Four steps:
+that drives like the real ones. **One screen** (players found four steps of options annoying):
 1. **Draw** in one stroke (the drawing direction is the racing direction) and pick a lap length
    (1.8-4.0 km, default 2.6; real ones here are 1.8-4.7). `sketchToCircuit`: the hand's jitter is
    smoothed out, it is scaled to the length, wobbly straights (100 m+ turning under ~12 degrees per
@@ -298,18 +298,17 @@ that drives like the real ones. Four steps:
    Cars on and under a bridge never touch (`onOtherStretches`). 2D: decks with parapets and a
    shadow (`TrackGraphics.drawDecks`), drawn again over cars underneath; 3D: Suzuka's deck,
    parapets and pillars.
-2. **Start line and pits**: click where the line goes (default: two thirds along the longest
-   straight with room for the pits, off any bridge, `startCandidates`), reverse the direction, pit
-   side (where there is room / left / right). Needs a pit lane (`Track.pit`), so the line must be
-   on a long straight; the grid and pit lane must be clear of bridges and the roads under them
-   (`startOnBridge`).
-3. **DRS zones**: drag along a straight; up to 3, 150-700 m, never through a corner, detection 100 m
-   before (`drsProblem`). Starts with the automatic ones (the longest straights).
-4. **Name, setting** (`SETTINGS`: scenery/flora/sky presets) and **hills** (flat / gentle / hilly:
-   a few waves round the lap, `makeElevation`).
+2. **Everything else is automatic**: the start line two thirds along the longest straight with room
+   for the pits and off any bridge (`startCandidates`, `startOnBridge`: the grid and pit lane must be
+   clear of bridges and the roads under them), the pit side where there is room, up to 3 DRS zones
+   on the longest straights (150-700 m, `drsProblem`), a random setting (`SETTINGS`), gentle hills
+   (`makeElevation`). Only the lap length and a name are asked. No straight fit for the start =
+   refused with a message.
+3. **OK: drive it** saves it and goes straight into practice in the class last driven (no car
+   picker); "Save for later" goes to the list.
 Saved in this browser (`f1td.drawnTracks`, up to 30, ids `drawn-<time>`), listed in the lobby and
 practice as "name (drawn)"; online the host sends the whole track file, so friends needn't have it.
-From the list or after saving: Practice, Race bots, Party race, Race friends (lobby). Not in time
+From the list: Drive (practice, straight in), Race bots, Party race, Race friends (lobby). Not in time
 trial (no leaderboards for them). Tests (`sketch.test.ts`): drawn shapes come out within the limits,
 a Hard bot laps one cleanly (an infinity and a three-way star too), the later stroke is on top
 whatever the start and direction, three roads stack, bots race a full weekend with stops over and
