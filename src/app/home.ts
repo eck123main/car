@@ -1,4 +1,5 @@
 import { REAL_TRACK_IDS, TRACKS } from '../tracks';
+import type { TrackDef } from '../track/types';
 
 /** Pieces of the welcome screen: a real circuit with a car lapping it, and the mode icons. */
 
@@ -29,8 +30,7 @@ function node<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string
 const PACK = ['#e10600', '#ff8700', '#00d2be', '#1e5bff', '#ffd400'];
 
 /** A circuit drawn as a glowing outline with a small pack of cars lapping it (still if the player prefers less motion). */
-export function circuitSvg(id: string): SVGSVGElement {
-  const def = TRACKS[id];
+export function circuitSvg(id: string, def: TrackDef = TRACKS[id]): SVGSVGElement {
   const xs = def.points.map((p) => p[0]);
   const ys = def.points.map((p) => p[1]);
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -87,6 +87,7 @@ const ICONS: Record<string, string> = {
   practice: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
   road: '<path d="M3 20 9 5M21 20 15 5M12 6v3M12 12v3M12 18v2M3 12l4-3 3 2"/>',
   garage: '<path d="M3 20V9l9-5 9 5v11M7 20v-6h10v6M7 17h10"/>',
+  pen: '<path d="M4 20l4-1 11-11a2.1 2.1 0 0 0-3-3L5 16l-1 4zM14 6l3 3"/><path d="M14 20h6"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 };
 

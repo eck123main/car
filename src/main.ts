@@ -22,6 +22,8 @@ import { adjustAllStoredTimes } from './net/adjustTimes';
 import { Track } from './track/track';
 import type { TrackDef } from './track/types';
 import { DEFAULT_TRACK, loadCustomTrack, trackChoices, TRACKS } from './tracks';
+import { isDrawnId, savedTrackDef, savedTracks } from './tracks/drawn';
+import { showTrackDesigner } from './app/drawTrack';
 
 // Times kept in this browser follow physics changes (elevation, the ground fix), each once.
 try {
@@ -43,13 +45,15 @@ let road: OpenRoadScreen | null = null;
 let cleanup: () => void = () => {};
 
 function trackDef(id: string): TrackDef | undefined {
-  return id === 'custom' ? (loadCustomTrack() ?? undefined) : TRACKS[id];
+  if (id === 'custom') return loadCustomTrack() ?? undefined;
+  return isDrawnId(id) ? savedTrackDef(id) : TRACKS[id];
 }
 
 function trackList(): { id: string; name: string }[] {
   const list = trackChoices();
   const custom = loadCustomTrack();
   if (custom) list.push({ id: 'custom', name: `${custom.name} (from editor)` });
+  for (const t of savedTracks()) list.push({ id: t.id, name: `${t.def.name} (drawn)` });
   return list;
 }
 
@@ -100,6 +104,7 @@ function welcome(joining: boolean): void {
     onParty: (n) => host(n, true, 'party'),
     onPractice: practice,
     onOpenRoad: openRoad,
+    onDraw: drawTrack,
     onTimeTrial: timeTrial,
     onGarage: garage,
     board: leaderboard(),
@@ -110,7 +115,7 @@ function welcome(joining: boolean): void {
 
 /** Real circuits only (not the test track or the editor's custom one): medals and fair times. */
 function realTracks(): { id: string; name: string }[] {
-  return trackList().filter((t) => t.id !== 'custom' && t.id !== 'test');
+  return trackList().filter((t) => t.id !== 'custom' && t.id !== 'test' && !isDrawnId(t.id));
 }
 
 function garage(): void {
@@ -218,18 +223,33 @@ function saveClass(cls: CarClassId): void {
 
 // ---------- Practice
 
-function practice(name: string): void {
+function practice(name: string, track?: string): void {
   stopGame();
-  showPracticeMenu(savedClass(), (cls) => drivePractice(name, cls), home);
+  showPracticeMenu(savedClass(), (cls) => drivePractice(name, cls, track), home);
 }
 
-function drivePractice(name: string, cls: CarClassId): void {
+function drivePractice(name: string, cls: CarClassId, track?: string): void {
   saveClass(cls);
-  const id = params.get('track') ?? DEFAULT_TRACK;
+  const id = track ?? params.get('track') ?? DEFAULT_TRACK;
   const def = trackDef(id) ?? TRACKS[DEFAULT_TRACK];
   const driver = new PracticeDriver(new Track(def), name, cls);
   driver.world().racers[0].skin = equippedSkin();
   runGame(driver, { menuNote: 'Practice: R puts you back on track.' });
+}
+
+// ---------- Draw a track
+
+function drawTrack(name: string): void {
+  stopGame();
+  showTrackDesigner({
+    onDrive: (id, how) => {
+      if (how === 'practice') practice(name, id);
+      else if (how === 'bots') void host(name, true, 'classic', id);
+      else if (how === 'party') void host(name, true, 'party', id);
+      else void host(name, false, 'classic', id);
+    },
+    onBack: home,
+  });
 }
 
 // ---------- Open road
@@ -326,13 +346,13 @@ function timeTrial(name: string, track?: string, carClass?: CarClassId, fullLeng
 // ---------- Hosting
 
 /** Host a lobby. Offline: nobody can join (racing bots on your own, no internet needed). */
-async function host(name: string, offline: boolean, mode: GameMode = 'classic'): Promise<void> {
+async function host(name: string, offline: boolean, mode: GameMode = 'classic', track?: string): Promise<void> {
   if (!offline) showMessage('Creating lobby…', 'Connecting to the matchmaking server.');
   let hostGame: HostGame;
   try {
     const transport = offline ? new OfflineTransport() : await createHost();
     hostGame = new HostGame(transport, name, trackDef, undefined, equippedSkin(), equippedCars());
-    hostGame.updateSettings({ mode, carClass: savedClass() });
+    hostGame.updateSettings({ mode, carClass: savedClass(), ...(track ? { trackId: track } : {}) });
     // A bots race starts with a few opponents ready to go.
     if (offline) for (const d of ['hard', 'medium', 'medium', 'easy', 'easy'] as const) hostGame.addBot(d);
     // Dev server only: the race is reachable from the browser console, for testing.

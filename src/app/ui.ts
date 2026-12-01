@@ -21,6 +21,7 @@ import { circuitSvg, icon, randomTrack } from './home';
 import { boardKey, CAR_CLASS_ORDER, CAR_CLASSES, type CarClassId } from '../sim/carClass';
 import { drawCar } from '../render/drawCar';
 import { REAL_TRACK_IDS, TRACKS } from '../tracks';
+import { savedTrackDef } from '../tracks/drawn';
 import { lengthKey } from '../track/fullLength';
 
 const root = document.getElementById('ui') as HTMLDivElement;
@@ -148,6 +149,8 @@ export interface WelcomeActions {
   onPractice: (name: string) => void;
   /** Open road: endless calm driving through nature. */
   onOpenRoad: (name: string) => void;
+  /** Draw your own circuit, then drive it. */
+  onDraw: (name: string) => void;
   /** Time trial, on this track if given. */
   onTimeTrial: (name: string, track?: string) => void;
   /** For the lap record shown under the circuit on the welcome screen. */
@@ -189,6 +192,7 @@ export function showWelcome(a: WelcomeActions): void {
         tile('clock', 'Time trial', 'Chase the global leaderboard and medals', go(a.onTimeTrial)),
         tile('practice', 'Practice', 'Alone on track, no pressure', go(a.onPractice)),
         tile('road', 'Open road', 'No track, no timer: an endless calm drive', go(a.onOpenRoad)),
+        tile('pen', 'Draw a track', 'Sketch your own circuit, then race it', go(a.onDraw)),
         tile('garage', 'Garage', 'Daily rewards, skins and medals', a.onGarage, 'wide'),
       ];
   name.addEventListener('keydown', (e) => e.key === 'Enter' && buttons[0].click());
@@ -740,11 +744,11 @@ export function showLobby(v: LobbyView): void {
           el(
             'div',
             {},
-            TRACKS[s.trackId]
+            (TRACKS[s.trackId] ?? savedTrackDef(s.trackId))
               ? el(
                   'div',
                   { class: 'tt-preview' },
-                  el('div', { class: 'circuit-art' }, circuitSvg(s.trackId)),
+                  el('div', { class: 'circuit-art' }, circuitSvg(s.trackId, TRACKS[s.trackId] ?? savedTrackDef(s.trackId))),
                   el('div', { class: 'circuit-title' }, el('span', { class: 'circuit-label' }, `${s.laps} lap${s.laps === 1 ? '' : 's'}`), el('div', { class: 'circuit-name' }, trackName)),
                 )
               : null,

@@ -95,6 +95,22 @@
       .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
       button.chip { padding: 5px 12px; border-radius: 999px; font-size: 12px; }
       button.chip.active { background: #e10600; border-color: #ff2a1f; }
+      /* Draw a track. */
+      .card.draw-card { width: min(820px, calc(100vw - 32px)); }
+      canvas.draw-canvas { display: block; width: 100%; height: min(52vh, 460px); border-radius: 10px; border: 1px solid #2c2f37; touch-action: none; cursor: crosshair; }
+      .draw-note { min-height: 1.6em; margin: 8px 0 0; }
+      .draw-steps { display: flex; gap: 6px; margin-bottom: 10px; }
+      .draw-steps span { flex: 1; height: 4px; border-radius: 2px; background: #2c2f37; }
+      .draw-steps span.done { background: #8a1b17; }
+      .draw-steps span.on { background: #e10600; }
+      .drawn-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
+      .drawn-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: center; padding: 8px; border: 1px solid #2c2f37; border-radius: 10px; background: #17191e; }
+      .drawn-row button.small { margin: 0; align-self: start; }
+      .drawn-art { width: 96px; height: 72px; }
+      .drawn-art svg { width: 100%; height: 100%; }
+      .drawn-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .drawn-info b { color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .drawn-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
       /* Time trial track list. */
       .track-list { position: relative; margin-top: 8px; max-height: 260px; overflow-y: auto; border: 1px solid #2c2d33; border-radius: 8px; background: #121317; }
       button.track-row { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 10px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #1f2025; border-radius: 0; background: transparent; padding: 8px 10px; }
