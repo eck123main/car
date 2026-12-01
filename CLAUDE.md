@@ -91,6 +91,15 @@ plus Mario Kart style items (`src/sim/items.ts`, drawing `src/render/items.ts`).
   car 8-50 m behind or after 8 s, fresh tyres past 30% wear, ghost when someone holds an item. Items only work in the race phase.
 - Network: held item/effects/push in `CarSnap` (only when non-empty), boxes gone + rockets in
   the snapshot (`ItemsSnap`), `useItem` input flag, toasts via `item` events.
+- **Looks are realistic** (2D `src/render/items.ts`, 3D `src/render3d/items3d.ts`, looks only): rockets
+  are white missiles with bands in the item's colour, swept fins, a burning motor and a lingering white
+  smoke trail (the blue one bigger, with wings, flying high with a blue strobe and a shadow far off);
+  oil is a wobbly near-black slick with a faint rainbow film; the tyre barrier is four bolted stacks of
+  tyres with a red/white conveyor belt on the face following cars hit, and a hit throws its tyres
+  bouncing and rolling (no fireball); the mine is a flat olive anti-tank disc; smoke is soft billows.
+  Explosions (rockets, mines) flash, roll into dark smoke and leave a **scorch mark** on the road that
+  fades over 30 s. Each machine works these out from what it is shown (a rocket or drop that vanished
+  went off), so no network change.
 
 ## Time trial mode
 

@@ -287,8 +287,11 @@ interface DropEntry {
 }
 
 /** Puffs per smoke cloud, and how many clouds can show at once. */
-const PUFFS = 9;
+const PUFFS = 18;
 const MAX_CLOUDS = 12;
+/** Scorch marks left on the road by explosions: how many at once, and how long they take to fade (s). */
+const MAX_SCORCH = 32;
+const SCORCH_LIFE = 30;
 
 export class Items3d {
   readonly group = new THREE.Group();
@@ -323,6 +326,8 @@ export class Items3d {
   // Drops.
   private readonly drops = new Map<string, DropEntry>();
   private readonly clouds: THREE.InstancedMesh;
+  private readonly scorchMesh: THREE.InstancedMesh;
+  private scorches: { x: number; h: number; z: number; t: number; size: number; turn: number }[] = [];
 
   // Shared materials and geometry.
   private readonly mats: Record<string, THREE.Material> = {};
@@ -334,6 +339,11 @@ export class Items3d {
   private readonly s = new THREE.Vector3();
   private readonly e = new THREE.Euler();
   private readonly c = new THREE.Color();
+  private readonly q2 = new THREE.Quaternion();
+  private readonly zAxis = new THREE.Vector3(0, 0, 1);
+  private readonly yAxis = new THREE.Vector3(0, 1, 0);
+  /** Tyres thrown about by a hit barrier (they bounce, roll to a stop, then fade). */
+  private flung: { mesh: THREE.Mesh; v: THREE.Vector3; spin: THREE.Vector3; t: number }[] = [];
 
   constructor(
     track: Track,
@@ -370,7 +380,77 @@ export class Items3d {
       c.lineWidth = s * 0.11;
       c.strokeRect(0, 0, s, s);
     });
-    this.disposables.push(glowTex, puffTex, questionTex, shellTex);
+    // An oil slick: a wobbly near-black pool with a rainbow film and a gloss; the film alone for the shimmer.
+    const slick = (c: CanvasRenderingContext2D, s: number, film: boolean) => {
+      c.beginPath();
+      for (let k = 0; k <= 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        const r = s * 0.36 * (1 + 0.2 * Math.sin(a * 3 + 1) + 0.1 * Math.sin(a * 7 + 2) + 0.06 * Math.sin(a * 11));
+        if (k === 0) c.moveTo(s / 2 + Math.cos(a) * r, s / 2 + Math.sin(a) * r * 0.8);
+        else c.lineTo(s / 2 + Math.cos(a) * r, s / 2 + Math.sin(a) * r * 0.8);
+      }
+      c.closePath();
+      if (!film) {
+        const g = c.createRadialGradient(s * 0.48, s * 0.46, 0, s / 2, s / 2, s * 0.45);
+        g.addColorStop(0, 'rgba(14,11,8,0.97)');
+        g.addColorStop(0.8, 'rgba(10,8,6,0.93)');
+        g.addColorStop(1, 'rgba(30,24,18,0.6)');
+        c.fillStyle = g;
+        c.fill();
+        c.fillStyle = 'rgba(12,10,8,0.9)';
+        for (let k = 0; k < 9; k++) {
+          const a = k * 2.4 + 0.7;
+          const r = s * (0.4 + 0.05 * (k % 3));
+          c.beginPath();
+          c.arc(s / 2 + Math.cos(a) * r, s / 2 + Math.sin(a) * r * 0.8, s * (0.008 + 0.006 * (k % 3)), 0, Math.PI * 2);
+          c.fill();
+        }
+        return;
+      }
+      c.save();
+      c.clip();
+      const g = c.createLinearGradient(s * 0.15, s * 0.2, s * 0.85, s * 0.8);
+      const hues = ['rgba(120,40,170,0)', 'rgba(50,110,220,0.5)', 'rgba(40,190,120,0.45)', 'rgba(230,190,50,0.45)', 'rgba(220,60,150,0.45)', 'rgba(120,40,170,0)'];
+      hues.forEach((h, k) => g.addColorStop(k / (hues.length - 1), h));
+      c.fillStyle = g;
+      c.fillRect(0, 0, s, s);
+      c.fillStyle = 'rgba(255,255,255,0.35)';
+      c.beginPath();
+      c.ellipse(s * 0.4, s * 0.4, s * 0.12, s * 0.035, -0.4, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    };
+    const oilTex = canvasTexture(256, (c, s) => slick(c, s, false));
+    const filmTex = canvasTexture(256, (c, s) => slick(c, s, true));
+    // A scorch mark: dark in the middle, ragged and soft at the edge (only its alpha is used).
+    const scorchTex = canvasTexture(128, (c, s) => {
+      for (let k = 0; k < 14; k++) {
+        const a = k * 2.39996;
+        const r = k === 0 ? 0 : s * (0.1 + 0.18 * ((k * 37) % 10) / 10);
+        const x = s / 2 + Math.cos(a) * r;
+        const y = s / 2 + Math.sin(a) * r;
+        const g = c.createRadialGradient(x, y, 0, x, y, s * (k === 0 ? 0.34 : 0.18));
+        g.addColorStop(0, 'rgba(0,0,0,0.75)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        c.fillStyle = g;
+        c.fillRect(0, 0, s, s);
+      }
+    });
+    this.disposables.push(glowTex, puffTex, questionTex, shellTex, oilTex, filmTex, scorchTex);
+    const scorch = new THREE.MeshBasicMaterial({ map: scorchTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    // Each mark fades on its own: its instance colour's red is its opacity.
+    scorch.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        [
+          '#include <color_fragment>',
+          '#ifdef USE_COLOR',
+          '  diffuseColor.a *= vColor.r;',
+          '  diffuseColor.rgb = vec3(0.035, 0.03, 0.025);',
+          '#endif',
+        ].join('\n'),
+      );
+    };
 
     const additive = (p: THREE.MeshBasicMaterialParameters = {}) =>
       new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide, ...p });
@@ -386,9 +466,10 @@ export class Items3d {
       bolts: additive({ vertexColors: true }),
       cable: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
       metal: lambert('#c7cbd3'),
-      dark: lambert('#2a2b30'),
       white: new THREE.MeshLambertMaterial({ color: '#f4f4f4', side: THREE.DoubleSide }),
       magnetRed: lambert('#e8262c'),
+      scorch,
+      fin: new THREE.MeshLambertMaterial({ color: '#5a5e66', side: THREE.DoubleSide }),
       rocket: lambert(ITEM_INFO.rocket.color),
       homing: lambert(ITEM_INFO.homing.color),
       blue: lambert(ITEM_INFO.blue.color),
@@ -396,14 +477,13 @@ export class Items3d {
       flameInner: additive({ color: '#fff0a0', opacity: 0.95 }),
       shieldSkin: additive({ color: ITEM_INFO.shield.color, opacity: 0.16 }),
       shieldWire: additive({ color: ITEM_INFO.shield.color, opacity: 0.55, wireframe: true }),
-      swirl: new THREE.MeshBasicMaterial({ color: '#9a5cff', transparent: true, opacity: 0.85, depthWrite: false }),
-      oil: new THREE.MeshBasicMaterial({ color: '#120a24', transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
-      oilSheen: additive({ color: '#7d5cff', opacity: 0.35, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }),
+      swirl: new THREE.MeshBasicMaterial({ color: '#1c1812', transparent: true, opacity: 0.6, depthWrite: false }),
+      oil: new THREE.MeshBasicMaterial({ map: oilTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
+      oilSheen: additive({ map: filmTex, opacity: 0.22, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }),
       tyres: new THREE.MeshLambertMaterial({ vertexColors: true }),
       mineLight: new THREE.MeshBasicMaterial({ color: '#ff2020' }),
       mineRing: new THREE.MeshBasicMaterial({ color: '#ff4136', transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
-      cloud: new THREE.MeshLambertMaterial({ color: '#b8b8b8', transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide }),
-      shellGlow: additive({ map: glowTex, color: ITEM_INFO.blue.color, opacity: 0.8 }),
+      cloud: new THREE.MeshLambertMaterial({ map: puffTex, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide }),
     });
     this.buildGeometry();
     for (const m of Object.values(this.mats)) this.disposables.push(m);
@@ -442,33 +522,55 @@ export class Items3d {
     this.disposables.push(this.bolts.mesh.geometry, this.cables.mesh.geometry);
 
     this.clouds = new THREE.InstancedMesh(this.geos.puff, this.mats.cloud, PUFFS * MAX_CLOUDS);
+    this.clouds.setColorAt(0, this.c.set('#b0b0b0'));
     this.clouds.count = 0;
     this.clouds.frustumCulled = false;
     this.clouds.renderOrder = 8;
-    this.group.add(this.sparks.mesh, this.smoke.mesh, this.shards.mesh, this.bolts.mesh, this.cables.mesh, this.clouds);
+    this.scorchMesh = new THREE.InstancedMesh(this.geos.scorch, this.mats.scorch, MAX_SCORCH);
+    this.scorchMesh.count = 0;
+    this.scorchMesh.frustumCulled = false;
+    this.scorchMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scorchMesh.setColorAt(0, this.c.set('#ffffff'));
+    this.group.add(this.sparks.mesh, this.smoke.mesh, this.shards.mesh, this.bolts.mesh, this.cables.mesh, this.clouds, this.scorchMesh);
   }
 
   private buildGeometry(): void {
     const g = this.geos;
-    // Rocket: body along +x, nose cone, cross fins; the flame cone points back from x = 0 to -1.
-    g.rocketBody = new THREE.CylinderGeometry(0.17, 0.17, 1.1, 8).rotateZ(Math.PI / 2);
-    g.rocketNose = new THREE.ConeGeometry(0.17, 0.42, 8).rotateZ(-Math.PI / 2).translate(0.76, 0, 0);
-    g.rocketFins = mergeGeometries([new THREE.BoxGeometry(0.34, 0.5, 0.03).translate(-0.42, 0, 0), new THREE.BoxGeometry(0.34, 0.03, 0.5).translate(-0.42, 0, 0)]);
-    g.flame = new THREE.ConeGeometry(1, 1, 8).rotateZ(Math.PI / 2).translate(-0.5, 0, 0);
-    // Blue shell: a spiky dome on a white rim, with wings.
-    g.dome = new THREE.SphereGeometry(0.75, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);
-    g.rim = new THREE.TorusGeometry(0.75, 0.12, 6, 18).rotateX(Math.PI / 2);
-    const spikes: THREE.BufferGeometry[] = [];
-    for (let k = 0; k < 6; k++) {
-      const a = (k * Math.PI) / 3;
-      const dir = new THREE.Vector3(Math.cos(a) * 0.7, 0.7, Math.sin(a) * 0.7).normalize();
-      const cone = new THREE.ConeGeometry(0.12, 0.38, 6).translate(0, 0.19, 0);
-      cone.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
-      spikes.push(cone.translate(dir.x * 0.68, dir.y * 0.68, dir.z * 0.68));
+    const paint = (geo: THREE.BufferGeometry, color: string) => {
+      const c = new THREE.Color(color);
+      const count = geo.getAttribute('position').count;
+      const col = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) col.set([c.r, c.g, c.b], i * 3);
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      return geo;
+    };
+    // Missile, along +x (about 1.75 m): a white tube with an ogive nose and a dark seeker tip,
+    // two coloured bands (their own mesh, in the item's colour), four swept fins and a nozzle.
+    // The flame cone points back from x = 0 to -1.
+    const ogive: THREE.Vector2[] = [];
+    for (let k = 0; k <= 8; k++) {
+      const t = k / 8;
+      ogive.push(new THREE.Vector2(0.15 * Math.sqrt(1 - t * t) + 0.001, 0.5 * t));
     }
-    spikes.push(new THREE.ConeGeometry(0.14, 0.4, 6).translate(0, 0.92, 0));
-    g.spikes = mergeGeometries(spikes);
-    g.wing = new THREE.PlaneGeometry(0.5, 0.9).rotateX(-Math.PI / 2).translate(0, 0, 0.45);
+    const nose = new THREE.LatheGeometry(ogive, 12).rotateZ(-Math.PI / 2).translate(0.55, 0, 0);
+    const finShape = new THREE.Shape([new THREE.Vector2(-0.2, 0.14), new THREE.Vector2(-0.56, 0.44), new THREE.Vector2(-0.66, 0.44), new THREE.Vector2(-0.6, 0.14)]);
+    const fins: THREE.BufferGeometry[] = [];
+    for (let k = 0; k < 4; k++) fins.push(new THREE.ShapeGeometry(finShape).rotateX((k * Math.PI) / 2 + Math.PI / 4));
+    g.rocketBody = mergeGeometries([
+      paint(new THREE.CylinderGeometry(0.15, 0.15, 1.1, 12).rotateZ(Math.PI / 2), '#eef0f2'),
+      paint(nose, '#eef0f2'),
+      paint(new THREE.SphereGeometry(0.06, 8, 6).translate(1.03, 0, 0), '#22252b'),
+      paint(new THREE.CylinderGeometry(0.11, 0.135, 0.14, 12).rotateZ(Math.PI / 2).translate(-0.62, 0, 0), '#3a3d44'),
+    ]);
+    g.rocketBand = mergeGeometries([
+      new THREE.CylinderGeometry(0.155, 0.155, 0.16, 12).rotateZ(Math.PI / 2).translate(0.32, 0, 0),
+      new THREE.CylinderGeometry(0.155, 0.155, 0.08, 12).rotateZ(Math.PI / 2).translate(-0.3, 0, 0),
+    ]);
+    g.rocketFins = mergeGeometries(fins);
+    // The long-range (blue) missile's wings.
+    const wingShape = new THREE.Shape([new THREE.Vector2(0.25, 0.12), new THREE.Vector2(-0.2, 1.05), new THREE.Vector2(-0.36, 1.05), new THREE.Vector2(-0.28, 0.12)]);
+    g.missileWings = mergeGeometries([new THREE.ShapeGeometry(wingShape).rotateX(Math.PI / 2), new THREE.ShapeGeometry(wingShape).rotateX(-Math.PI / 2)]);
+    g.flame = new THREE.ConeGeometry(1, 1, 8).rotateZ(Math.PI / 2).translate(-0.5, 0, 0);
     // Hook: a U that cups the rear wing, the shaft rising on the near side to an eye for the cable.
     const R = 0.22;
     g.hook = mergeGeometries([
@@ -485,39 +587,34 @@ export class Items3d {
     g.bubble = new THREE.SphereGeometry(1, 20, 12);
     g.bubbleWire = new THREE.IcosahedronGeometry(1.01, 2);
     g.swirl = new THREE.TorusGeometry(2.7, 0.07, 4, 32, Math.PI * 1.2).rotateX(Math.PI / 2);
-    // Oil: a dark puddle of blobs, with a sheen.
-    g.oil = mergeGeometries([
-      new THREE.CircleGeometry(1, 20).scale(2.4, 1.7, 1),
-      new THREE.CircleGeometry(1, 14).scale(0.95, 0.75, 1).translate(1.3, 1.1, 0),
-      new THREE.CircleGeometry(1, 14).scale(0.85, 0.6, 1).translate(-1.4, -1.0, 0),
-    ]).rotateX(-Math.PI / 2);
-    g.oilSheen = new THREE.RingGeometry(0.7, 0.95, 20, 1, Math.PI * 0.9, Math.PI * 0.8).scale(1.4, 0.6, 1).rotateX(-Math.PI / 2);
-    // Tyre barrier: three stacks of two tyres across the track, red and white tops.
+    // Oil: a flat slick (its shape and colours are in the texture).
+    g.oil = new THREE.PlaneGeometry(6.4, 6.4).rotateX(-Math.PI / 2);
+    // Tyre barrier: four bolted stacks of three tyres across the road, a red and white
+    // conveyor belt strapped over the face cars hit (the back: it is dropped behind a car).
     const tyres: THREE.BufferGeometry[] = [];
-    const paint = (geo: THREE.BufferGeometry, color: string) => {
-      const c = new THREE.Color(color);
-      const count = geo.getAttribute('position').count;
-      const col = new Float32Array(count * 3);
-      for (let i = 0; i < count; i++) col.set([c.r, c.g, c.b], i * 3);
-      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      return geo;
-    };
-    [-1.3, 0, 1.3].forEach((z, k) => {
-      for (const y of [0.17, 0.5]) tyres.push(paint(new THREE.CylinderGeometry(0.44, 0.44, 0.32, 14).translate(0, y, z), '#151515'));
-      tyres.push(paint(new THREE.TorusGeometry(0.3, 0.07, 5, 14).rotateX(Math.PI / 2).translate(0, 0.67, z), k === 1 ? '#ffffff' : '#ff3b30'));
-    });
-    g.tyres = mergeGeometries(tyres);
-    // Mine: a spiked ball and its blast ring.
-    const mine: THREE.BufferGeometry[] = [new THREE.SphereGeometry(0.42, 10, 6)];
-    for (let k = 0; k < 10; k++) {
-      const dir = new THREE.Vector3(Math.cos(k * 2.4) * Math.sin(k * 0.9 + 0.4), Math.cos(k * 0.9 + 0.4), Math.sin(k * 2.4) * Math.sin(k * 0.9 + 0.4)).normalize();
-      const cone = new THREE.ConeGeometry(0.09, 0.3, 5).translate(0, 0.5, 0);
-      mine.push(cone.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir)));
+    for (const z of [-1.8, -0.6, 0.6, 1.8]) {
+      for (const y of [0.2, 0.6, 1.0]) tyres.push(paint(new THREE.TorusGeometry(0.37, 0.2, 8, 18).rotateX(Math.PI / 2).translate(0, y, z), '#171717'));
+      tyres.push(paint(new THREE.CircleGeometry(0.2, 12).rotateX(-Math.PI / 2).translate(0, 0.02, z), '#0c0c0c'));
     }
-    g.mine = mergeGeometries(mine.map((m) => m.toNonIndexed()));
-    g.mineLight = new THREE.SphereGeometry(0.11, 8, 6).translate(0, 0.48, 0);
+    for (let k = 0; k < 6; k++) {
+      tyres.push(paint(new THREE.BoxGeometry(0.05, 1.2, 4.8 / 6).translate(-0.6, 0.62, -2.4 + (k + 0.5) * (4.8 / 6)), k % 2 ? '#f0f0f0' : '#d01f2a'));
+    }
+    g.tyres = mergeGeometries(tyres.map((t) => (t.index ? t.toNonIndexed() : t)));
+    // Mine: a flat olive anti-tank disc with a pressure plate, ribs and an arming light; its blast ring.
+    g.mine = mergeGeometries(
+      [
+        paint(new THREE.CylinderGeometry(0.6, 0.66, 0.16, 22).translate(0, 0.08, 0), '#4b5130'),
+        paint(new THREE.TorusGeometry(0.62, 0.035, 5, 22).rotateX(Math.PI / 2).translate(0, 0.16, 0), '#3b4024'),
+        paint(new THREE.CylinderGeometry(0.33, 0.35, 0.07, 18).translate(0, 0.19, 0), '#3d4226'),
+        paint(new THREE.TorusGeometry(0.2, 0.025, 4, 16).rotateX(Math.PI / 2).translate(0, 0.23, 0), '#2e3219'),
+        paint(new THREE.BoxGeometry(0.1, 0.05, 0.16).translate(0, 0.25, 0), '#2e3219'),
+      ].map((m) => m.toNonIndexed()),
+    );
+    g.mineLight = new THREE.SphereGeometry(0.05, 8, 6).translate(0.47, 0.17, 0);
     g.mineRing = new THREE.RingGeometry(MINE_RADIUS - 0.18, MINE_RADIUS, 48).rotateX(-Math.PI / 2);
-    g.puff = new THREE.IcosahedronGeometry(1, 1);
+    g.puff = new THREE.PlaneGeometry(1, 1);
+    g.looseTyre = paint(new THREE.TorusGeometry(0.37, 0.2, 8, 16).rotateX(Math.PI / 2), '#171717');
+    g.scorch = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     for (const geo of Object.values(g)) this.disposables.push(geo);
   }
 
@@ -526,12 +623,14 @@ export class Items3d {
     const lifts = new Map(frame.cars.map((c) => [c.id, this.heightAt(c.x, c.y, c.trackIndex)]));
     this.updateBoxes(frame.view, camera);
     this.updateRockets(frame, dt);
-    this.updateDrops(frame);
+    this.updateDrops(frame, camera);
+    this.updateScorches();
     this.bolts.begin(camera.position);
     this.cables.begin(camera.position);
     this.updateCars(frame, lifts, dt, model, ownId);
     this.bolts.end();
     this.cables.end();
+    this.updateFlung(dt);
     this.sparks.update(dt, camera);
     this.smoke.update(dt, camera);
     this.shards.update(dt, camera);
@@ -596,7 +695,7 @@ export class Items3d {
       const pool = this.rocketPools[r.kind];
       let g = pool[used[r.kind]];
       if (!g) {
-        g = r.kind === 'blue' ? this.blueShell() : this.rocket(r.kind);
+        g = this.rocket(r.kind);
         pool.push(g);
         this.group.add(g);
       }
@@ -604,23 +703,19 @@ export class Items3d {
       g.visible = true;
       const ground = this.heightAt(r.x, r.y);
       const blue = r.kind === 'blue';
-      const h = ground + (blue ? SHELL_LIFT + Math.sin(this.time * 6) * 0.25 : ROCKET_LIFT);
+      const h = ground + (blue ? SHELL_LIFT + Math.sin(this.time * 2.2) * 0.12 : ROCKET_LIFT);
       g.position.set(r.x, h, r.y);
       g.rotation.y = -r.heading;
+      // It spins slowly about its length, as fin-stabilised missiles do (the blue one flies level).
+      (g.userData.body as THREE.Group).rotation.x = blue ? 0 : this.time * 5;
       now.push({ kind: r.kind, x: r.x, y: r.y, h });
-      if (blue) {
-        const shell = g.userData.shell as THREE.Group;
-        shell.rotation.y = this.time * 9;
-        const flap = Math.sin(this.time * 22) * 0.6;
-        (g.userData.wings as THREE.Mesh[]).forEach((w, k) => (w.rotation.x = (k ? -1 : 1) * (0.3 + flap)));
-      } else {
-        (g.userData.flame as THREE.Group).scale.set(0.9 + Math.random() * 0.6, 1, 1);
-      }
+      (g.userData.flame as THREE.Group).scale.set(0.9 + Math.random() * 0.6, 1, 1);
       if (puff) {
-        const tail = carPoint({ x: r.x, y: r.y, heading: r.heading }, h, [blue ? -0.6 : -1.1, 0, 0], this.v);
-        this.smoke.emit(tail.x, tail.y, tail.z, (Math.random() - 0.5) * 0.6, 0.5, (Math.random() - 0.5) * 0.6, 0.8, 0.5, 1.8, blue ? '#9fc0ff' : '#d8d8d8');
-        if (!blue) this.sparks.emit(tail.x, tail.y, tail.z, 0, 0, 0, 0.12, 0.7, 0.3, '#ffa040');
-        else this.sparks.emit(tail.x, tail.y, tail.z, 0, 0, 0, 0.25, 1.2, 0.5, '#4f90ff');
+        // A white trail that lingers, widens and drifts up.
+        const tail = carPoint({ x: r.x, y: r.y, heading: r.heading }, h, [blue ? -1.1 : -0.75, 0, 0], this.v);
+        const shade = 200 + Math.floor(Math.random() * 40);
+        this.smoke.emit(tail.x, tail.y, tail.z, (Math.random() - 0.5) * 0.8, 0.4 + Math.random() * 0.4, (Math.random() - 0.5) * 0.8, 1.8, 0.4, 2.8, `rgb(${shade},${shade},${shade - 6})`, 0, 0.8);
+        this.sparks.emit(tail.x, tail.y, tail.z, 0, 0, 0, 0.1, blue ? 1.1 : 0.8, 0.3, '#ffb050');
       }
     }
     for (const kind of Object.keys(this.rocketPools) as MissileKind[]) this.rocketPools[kind].forEach((g, i) => (g.visible = i < used[kind]));
@@ -634,38 +729,30 @@ export class Items3d {
     this.prevRockets = now;
   }
 
-  private rocket(kind: 'rocket' | 'homing'): THREE.Group {
+  /** A missile: white body with bands in the item's colour, fins, nozzle and flame; the blue one bigger, with wings. */
+  private rocket(kind: MissileKind): THREE.Group {
     const g = new THREE.Group();
-    g.add(new THREE.Mesh(this.geos.rocketBody, this.mats[kind]), new THREE.Mesh(this.geos.rocketNose, this.mats.white), new THREE.Mesh(this.geos.rocketFins, this.mats.dark));
+    const body = new THREE.Group();
+    body.add(new THREE.Mesh(this.geos.rocketBody, this.mats.tyres), new THREE.Mesh(this.geos.rocketBand, this.mats[kind]), new THREE.Mesh(this.geos.rocketFins, this.mats.fin));
+    if (kind === 'blue') body.add(new THREE.Mesh(this.geos.missileWings, this.mats.white));
     const flame = new THREE.Group();
-    flame.position.x = -0.55;
+    flame.position.x = -0.68;
     const outer = new THREE.Mesh(this.geos.flame, this.mats.flameOuter);
-    outer.scale.set(1.1, 0.16, 0.16);
+    outer.scale.set(1.1, 0.14, 0.14);
     const inner = new THREE.Mesh(this.geos.flame, this.mats.flameInner);
-    inner.scale.set(0.6, 0.09, 0.09);
+    inner.scale.set(0.6, 0.08, 0.08);
     flame.add(outer, inner);
-    g.add(flame);
+    g.add(body, flame);
+    if (kind === 'blue') {
+      g.scale.setScalar(1.5);
+      // A blue strobe, so the leader can see it coming.
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: (this.mats.sparks as THREE.MeshBasicMaterial).map, color: ITEM_INFO.blue.color, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      glow.scale.setScalar(2.2);
+      this.disposables.push(glow.material);
+      g.add(glow);
+    }
     g.userData.flame = flame;
-    return g;
-  }
-
-  private blueShell(): THREE.Group {
-    const g = new THREE.Group();
-    const shell = new THREE.Group();
-    shell.add(new THREE.Mesh(this.geos.dome, this.mats.blue), new THREE.Mesh(this.geos.rim, this.mats.white), new THREE.Mesh(this.geos.spikes, this.mats.white));
-    const wings = [-1, 1].map((side) => {
-      const w = new THREE.Mesh(this.geos.wing, this.mats.white);
-      w.scale.z = side;
-      w.position.set(-0.1, 0.35, side * 0.7);
-      g.add(w);
-      return w;
-    });
-    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: (this.mats.sparks as THREE.MeshBasicMaterial).map, color: ITEM_INFO.blue.color, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-    glow.scale.setScalar(4);
-    this.disposables.push(glow.material);
-    g.add(shell, glow);
-    g.userData.shell = shell;
-    g.userData.wings = wings;
+    g.userData.body = body;
     return g;
   }
 
@@ -677,10 +764,13 @@ export class Items3d {
       const sp = (3 + Math.random() * 9) * size;
       this.sparks.emit(x, y, z, Math.cos(a) * sp, 1 + Math.random() * 7, Math.sin(a) * sp, 0.4 + Math.random() * 0.4, 1.6 * size, 2.6 * size, Math.random() < 0.5 ? '#ff8a1c' : '#ffd23a', -4, 2.5);
     }
-    for (let k = 0; k < 10; k++) {
+    for (let k = 0; k < 14; k++) {
       const a = Math.random() * Math.PI * 2;
-      this.smoke.emit(x, y, z, Math.cos(a) * 3, 2 + Math.random() * 2, Math.sin(a) * 3, 1.4 + Math.random() * 0.6, 1.5 * size, 4.5 * size, '#5a5a5a', 0, 1.2);
+      const shade = 40 + Math.floor(Math.random() * 40);
+      this.smoke.emit(x, y, z, Math.cos(a) * 3, 2.5 + Math.random() * 3, Math.sin(a) * 3, 2.2 + Math.random() * 1.2, 1.5 * size, 5.5 * size, `rgb(${shade},${shade - 3},${shade - 6})`, 0, 1.2);
     }
+    this.scorches.push({ x, h: this.heightAt(x, z), z, t: this.time, size: 4.2 * size, turn: Math.random() * Math.PI * 2 });
+    if (this.scorches.length > MAX_SCORCH) this.scorches.shift();
     for (let k = 0; k < 10; k++) {
       const a = Math.random() * Math.PI * 2;
       this.shards.emit(x, y, z, Math.cos(a) * 8, 4 + Math.random() * 6, Math.sin(a) * 8, 0.9, 1, 0.7, '#2a2a2a', -20, 0.3);
@@ -692,7 +782,7 @@ export class Items3d {
     }
   }
 
-  private updateDrops(frame: ItemsFrame): void {
+  private updateDrops(frame: ItemsFrame, camera: THREE.Camera): void {
     const seen = new Set<string>();
     let puffs = 0;
     for (const d of frame.view.drops) {
@@ -713,30 +803,33 @@ export class Items3d {
       }
       if (entry.kind === 'mine' && entry.obj) {
         (entry.obj.userData.light as THREE.Mesh).visible = Math.sin(this.time * 8) > 0;
-        (entry.obj.userData.ball as THREE.Object3D).position.y = 0.4 + Math.sin(this.time * 3) * 0.08;
       }
-      if (entry.kind === 'oil' && entry.obj) (entry.obj.userData.sheen as THREE.Mesh).rotation.y = this.time * 0.6;
       if (entry.kind === 'smoke' && puffs + PUFFS <= PUFFS * MAX_CLOUDS) {
-        // A cloud of big grey puffs that billow out and slowly churn.
-        const grow = Math.min(1, (this.time - entry.born) / 0.6);
+        // A cloud of soft grey billows that roll out from the ground and slowly churn.
+        const grow = Math.min(1, (this.time - entry.born) / 0.8);
         for (let k = 0; k < PUFFS; k++) {
-          const a = k * 2.39996 + entry.seed + this.time * 0.15;
-          const r = k === 0 ? 0 : SMOKE_RADIUS * (0.35 + 0.3 * ((k * 37 + entry.seed) % 10) / 10);
-          const size = SMOKE_RADIUS * (k === 0 ? 0.6 : 0.42) * (1 + 0.06 * Math.sin(this.time * 1.5 + k)) * grow;
-          this.v.set(entry.x + Math.cos(a) * r * grow, entry.h + size * 0.55 + (k % 3) * 1.2, entry.y + Math.sin(a) * r * grow);
-          this.q.setFromEuler(this.e.set(k, this.time * 0.2 + k, 0));
-          this.clouds.setMatrixAt(puffs++, this.m.compose(this.v, this.q, this.s.set(size, size * 0.75, size)));
+          const a = k * 2.39996 + entry.seed + this.time * (0.1 + 0.02 * (k % 4));
+          const r = k < 2 ? k * 2 : SMOKE_RADIUS * (0.25 + 0.5 * ((k * 37 + entry.seed) % 10) / 10);
+          const size = SMOKE_RADIUS * (k < 2 ? 1.3 : 0.75 + 0.25 * ((k * 13) % 5) / 5) * (1 + 0.08 * Math.sin(this.time * 1.2 + k)) * grow;
+          this.v.set(entry.x + Math.cos(a) * r * grow, entry.h + size * 0.3 + (k % 4) * 1.4 * grow, entry.y + Math.sin(a) * r * grow);
+          // Facing the camera, each turned its own way so the billows don't repeat.
+          this.q.copy(camera.quaternion).multiply(this.q2.setFromAxisAngle(this.zAxis, k * 1.3 + this.time * 0.05 * (k % 2 ? 1 : -1)));
+          this.clouds.setMatrixAt(puffs, this.m.compose(this.v, this.q, this.s.set(size, size, size)));
+          const shade = 0.62 + 0.2 * (((k * 29 + entry.seed) % 7) / 7);
+          this.clouds.setColorAt(puffs++, this.c.setRGB(shade, shade, shade * 0.97));
         }
       }
     }
     this.clouds.count = puffs;
     this.clouds.instanceMatrix.needsUpdate = true;
+    if (this.clouds.instanceColor) this.clouds.instanceColor.needsUpdate = true;
     for (const [key, entry] of this.drops) {
       if (seen.has(key)) continue;
       entry.obj?.removeFromParent();
       this.drops.delete(key);
       // Someone hit it: barriers and mines blow up, oil splashes; smoke just clears.
-      if (entry.kind === 'barrier' || entry.kind === 'mine') this.explode(entry.x, entry.h + 0.6, entry.y, entry.kind === 'mine' ? 1.3 : 0.9);
+      if (entry.kind === 'mine') this.explode(entry.x, entry.h + 0.3, entry.y, 1.3);
+      else if (entry.kind === 'barrier') this.scatterTyres(entry);
       else if (entry.kind === 'oil') {
         for (let k = 0; k < 14; k++) {
           const a = Math.random() * Math.PI * 2;
@@ -751,24 +844,91 @@ export class Items3d {
     if (kind === 'oil') {
       const puddle = new THREE.Mesh(this.geos.oil, this.mats.oil);
       puddle.position.y = 0.03;
-      const sheen = new THREE.Mesh(this.geos.oilSheen, this.mats.oilSheen);
+      const sheen = new THREE.Mesh(this.geos.oil, this.mats.oilSheen);
       sheen.position.y = 0.05;
       g.add(puddle, sheen);
       g.userData.sheen = sheen;
     } else if (kind === 'barrier') {
       g.add(new THREE.Mesh(this.geos.tyres, this.mats.tyres));
     } else {
-      const ball = new THREE.Group();
-      ball.add(new THREE.Mesh(this.geos.mine, this.mats.dark));
       const light = new THREE.Mesh(this.geos.mineLight, this.mats.mineLight);
-      ball.add(light);
       const ring = new THREE.Mesh(this.geos.mineRing, this.mats.mineRing);
       ring.position.y = 0.05;
-      g.add(ball, ring);
-      g.userData.ball = ball;
+      g.add(new THREE.Mesh(this.geos.mine, this.mats.tyres), light, ring);
       g.userData.light = light;
     }
     return g;
+  }
+
+  /** A hit tyre barrier comes apart: its tyres fly, bounce and roll, with a puff of dust. */
+  private scatterTyres(entry: DropEntry): void {
+    const heading = Math.random() * Math.PI * 2;
+    for (let k = 0; k < 8; k++) {
+      const mesh = new THREE.Mesh(this.geos.looseTyre, this.mats.tyres);
+      const across = (k % 4) - 1.5;
+      mesh.position.set(entry.x + Math.sin(heading) * across * 1.2, entry.h + 0.2 + 0.4 * Math.floor(k / 4), entry.y + Math.cos(heading) * across * 1.2);
+      const a = Math.random() * Math.PI * 2;
+      const sp = 5 + Math.random() * 12;
+      this.group.add(mesh);
+      this.flung.push({
+        mesh,
+        v: new THREE.Vector3(Math.cos(a) * sp, 3 + Math.random() * 5, Math.sin(a) * sp),
+        spin: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 14),
+        t: this.time,
+      });
+    }
+    while (this.flung.length > 32) this.flung.shift()!.mesh.removeFromParent();
+    for (let k = 0; k < 8; k++) {
+      const a = Math.random() * Math.PI * 2;
+      this.smoke.emit(entry.x, entry.h + 0.5, entry.y, Math.cos(a) * 3, 1 + Math.random(), Math.sin(a) * 3, 1.2, 1.2, 3.5, '#8a8070', 0, 1.5);
+    }
+  }
+
+  private updateFlung(dt: number): void {
+    this.flung = this.flung.filter((f) => {
+      const age = this.time - f.t;
+      if (age > 8) {
+        f.mesh.removeFromParent();
+        return false;
+      }
+      const p = f.mesh.position;
+      f.v.y -= 9.8 * dt;
+      p.addScaledVector(f.v, dt);
+      const ground = this.heightAt(p.x, p.z) + 0.2;
+      if (p.y < ground) {
+        // Bounce; the road drags it to a stop and it settles flat.
+        p.y = ground;
+        f.v.y = Math.abs(f.v.y) * 0.35;
+        f.v.x *= 0.8;
+        f.v.z *= 0.8;
+        f.spin.multiplyScalar(0.7);
+        if (f.v.y < 0.6) {
+          f.v.y = 0;
+          f.mesh.rotation.x *= 0.8;
+          f.mesh.rotation.z *= 0.8;
+        }
+      }
+      f.mesh.rotation.x += f.spin.x * dt;
+      f.mesh.rotation.y += f.spin.y * dt;
+      f.mesh.rotation.z += f.spin.z * dt;
+      f.mesh.visible = age < 7.5 || Math.sin(age * 30) > 0;
+      return true;
+    });
+  }
+
+  /** Scorch marks on the road where things blew up, fading over half a minute. */
+  private updateScorches(): void {
+    this.scorches = this.scorches.filter((s) => this.time - s.t < SCORCH_LIFE);
+    this.scorches.forEach((s, i) => {
+      this.v.set(s.x, s.h + 0.04, s.z);
+      this.q.setFromAxisAngle(this.yAxis, s.turn);
+      this.scorchMesh.setMatrixAt(i, this.m.compose(this.v, this.q, this.s.set(s.size, 1, s.size)));
+      const fade = Math.min(1, (1 - (this.time - s.t) / SCORCH_LIFE) * 3);
+      this.scorchMesh.setColorAt(i, this.c.setRGB(fade, fade, fade));
+    });
+    this.scorchMesh.count = this.scorches.length;
+    this.scorchMesh.instanceMatrix.needsUpdate = true;
+    if (this.scorchMesh.instanceColor) this.scorchMesh.instanceColor.needsUpdate = true;
   }
 
   private carFx(): CarFx {
