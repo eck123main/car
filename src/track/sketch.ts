@@ -1,4 +1,4 @@
-import { BRIDGE_HEIGHT, Track } from './track';
+import { BRIDGE_HEIGHT, PIT_LANE_INNER, PIT_LANE_WIDTH, Track } from './track';
 import type { DrsZone, ElevationDef, PitDef, SceneryDef, TrackDef } from './types';
 
 /**
@@ -131,7 +131,7 @@ function curvatureAt(p: Pt[], i: number, k: number): number {
  * Hand-drawn straights wobble: any stretch of 100 m or more that turns less than ~12 degrees
  * over every 60 m is laid on the straight line between its ends (eased in at each end).
  */
-function straighten(p: Pt[]): Pt[] {
+function straighten(p: Pt[], maxTurn = 0.2): Pt[] {
   const n = p.length;
   const half = Math.round(30 / STEP);
   const heading = (i: number) => {
@@ -145,7 +145,7 @@ function straighten(p: Pt[]): Pt[] {
     while (d < -Math.PI) d += 2 * Math.PI;
     return Math.abs(d);
   };
-  const flat = p.map((_, i) => turn(i) < 0.2);
+  const flat = p.map((_, i) => turn(i) < maxTurn);
   const start = flat.indexOf(false);
   if (start < 0) return p;
   const out = p.map((q) => [...q] as Pt);
@@ -333,12 +333,8 @@ function nearCrossing(cs: Crossing[], n: number, gap: number): (i: number, j: nu
   return (i, j) => cs.some((c, k) => (apart(i, c.i) <= reach[k] && apart(j, c.j) <= reach[k]) || (apart(i, c.j) <= reach[k] && apart(j, c.i) <= reach[k]));
 }
 
-/**
- * Turn a freehand stroke (any units, e.g. screen pixels; driving order is the drawing order)
- * into a circuit centreline `length` metres long.
- */
-export function sketchToCircuit(stroke: Pt[], length: number = SKETCH.defaultLength): SketchResult {
-  const L = Math.max(SKETCH.minLength, Math.min(SKETCH.maxLength, length));
+/** The stroke as a coarse, evened-out loop (null if it isn't a loop: too few points, or a scribble enclosing nothing). */
+function prepare(stroke: Pt[]): Pt[] | null {
   // Drop repeated points; too few, or a scribble enclosing almost nothing, isn't a circuit.
   const clean: Pt[] = [];
   for (const q of stroke) {
@@ -349,22 +345,30 @@ export function sketchToCircuit(stroke: Pt[], length: number = SKETCH.defaultLen
   const xs = clean.map((q) => q[0]);
   const ys = clean.map((q) => q[1]);
   const thin = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-  if (clean.length < 8 || thin < 0.04 * drawn) {
-    const c = clean[0] ?? [0, 0];
-    return { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }] };
-  }
-  // Even out the hand's jitter on a coarse loop, then work at metre scale.
-  let p = smoothLoop(resampleLoop(clean, 240), 1.6);
-  const n = Math.round(L / STEP);
-  p = resampleLoop(scaleTo(p, L), n);
+  if (clean.length < 8 || thin < 0.04 * drawn) return null;
+  // Even out the hand's jitter on a coarse loop.
+  return smoothLoop(resampleLoop(clean, 240), 1.6);
+}
+
+const clampLength = (length: number) => Math.max(SKETCH.minLength, Math.min(SKETCH.maxLength, length));
+const samplesFor = (L: number) => Math.round(L / STEP);
+
+/** Work a loop (metres) into shape at lap length L: straights, corner limits, parts pushed apart. */
+function shapeLoop(loop: Pt[], L: number, separateRounds = 80): Pt[] {
+  const n = samplesFor(L);
+  let p = resampleLoop(scaleTo(loop, L), n);
   for (let pass = 0; pass < 3; pass++) {
     p = straighten(p);
     p = limitCurvature(p, SKETCH.minRadius);
-    p = separate(p, SKETCH.minGap);
+    p = separate(p, SKETCH.minGap, separateRounds);
     p = limitCurvature(p, SKETCH.minRadius);
     p = resampleLoop(scaleTo(smoothLoop(p, 0.8), L), n);
   }
-  p = limitCurvature(p, SKETCH.minRadius * 1.05);
+  return limitCurvature(p, SKETCH.minRadius * 1.05);
+}
+
+/** What stops a shaped loop being a track, and its control points. */
+function assess(p: Pt[]): SketchResult {
   const cross = crossings(p);
   const minSin = Math.sin((SKETCH.minCrossAngle * Math.PI) / 180);
   const problems: SketchProblem[] = [
@@ -374,6 +378,319 @@ export function sketchToCircuit(stroke: Pt[], length: number = SKETCH.defaultLen
   const points = resampleLoop(p, Math.round(perimeter(p) / CONTROL_STEP));
   if (cross.length && !problems.length) problems.push(...bridgeProblems(points));
   return { points, length: perimeter(points), problems };
+}
+
+/**
+ * Turn a freehand stroke (any units, e.g. screen pixels; driving order is the drawing order)
+ * into a circuit centreline `length` metres long, exactly as drawn (fixSketch repairs it).
+ */
+export function sketchToCircuit(stroke: Pt[], length: number = SKETCH.defaultLength): SketchResult {
+  const base = prepare(stroke);
+  if (!base) {
+    const c = stroke[0] ?? [0, 0];
+    return { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }] };
+  }
+  return assess(shapeLoop(base, clampLength(length)));
+}
+
+export interface FixedSketch {
+  /** Drivable: no problems, and a start line with room for the pits. */
+  ok: boolean;
+  result: SketchResult;
+  /** The start line (a control point of result.points); when not ok, the best guess. */
+  startIdx: number;
+  /** The pit lane, when it isn't simply the start straight. */
+  pit?: PitDef;
+  /** What was changed to make it work (for the player), empty if it worked as drawn. */
+  fixes: string[];
+}
+
+/**
+ * Like sketchToCircuit, but when the drawing doesn't work as it is, improvise: flat crossings
+ * are turned into square ones (a proper bridge), crossings that can't be bridged are swapped
+ * into a pair of corners (the roads meet and turn away instead of crossing), parts that run
+ * into each other are pushed harder apart, then the lap is made longer. Gives up after a few
+ * rounds and returns the closest it got.
+ */
+export function fixSketch(stroke: Pt[], length: number = SKETCH.defaultLength): FixedSketch {
+  const steps = fixSketchSteps(stroke, length);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** fixSketch one attempt at a time (each up to ~0.5 s), so a page can stay responsive in between. */
+export function* fixSketchSteps(stroke: Pt[], length: number = SKETCH.defaultLength): Generator<number, FixedSketch> {
+  const base = prepare(stroke);
+  if (!base) {
+    const c = stroke[0] ?? [0, 0];
+    return { ok: false, result: { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }] }, startIdx: 0, fixes: [] };
+  }
+  let L = clampLength(length);
+  let p = shapeLoop(base, L);
+  const fixes = new Set<string>();
+  let best: FixedSketch | null = null;
+  let bestScore = Infinity;
+  /** Where crossings were squared already: one that keeps coming back flat is swapped instead. */
+  const squared: Pt[] = [];
+  let pushedHard = false;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt) yield attempt;
+    const r = assess(p);
+    const start = r.problems.length ? null : startFor(r.points);
+    if (start) return { ok: true, result: r, startIdx: start.idx, pit: start.pit, fixes: [...fixes] };
+    const score = r.problems.length || 0.5;
+    if (score < bestScore) {
+      bestScore = score;
+      best = { ok: false, result: r, startIdx: startCandidates(r.points)[0] ?? 0, fixes: [...fixes] };
+    }
+    const cross = crossings(p);
+    const near = (q: SketchProblem): Crossing | undefined => {
+      let b: Crossing | undefined;
+      for (const c of cross) if (!b || Math.hypot(c.x - q.x, c.y - q.y) < Math.hypot(b.x - q.x, b.y - q.y)) b = c;
+      return b;
+    };
+    const kinds = (k: SketchProblem['kind']) => r.problems.filter((q) => q.kind === k);
+    const lengthen = (why: string): boolean => {
+      if (L >= SKETCH.maxLength) return false;
+      L = Math.min(SKETCH.maxLength, Math.round((L * 1.15) / 100) * 100);
+      fixes.add(why);
+      p = shapeLoop(p, L);
+      return true;
+    };
+    const swap = (c: Crossing) => {
+      p = shapeLoop(uncross(p, c), L);
+      fixes.add("a crossing that couldn't be bridged became two corners");
+    };
+    if (kinds('shallow').length) {
+      // Square up each flat crossing; one that keeps coming back flat is swapped into two corners.
+      const seen = new Set<Crossing>();
+      let swapped = false;
+      for (const q of kinds('shallow')) {
+        const c = near(q);
+        if (!c || seen.has(c)) continue;
+        seen.add(c);
+        const times = squared.filter((s) => Math.hypot(s[0] - c.x, s[1] - c.y) < 80).length;
+        squared.push([c.x, c.y]);
+        if (times >= 2) {
+          swap(c);
+          swapped = true;
+          break;
+        }
+        p = squareCrossing(p, c);
+        fixes.add('a crossing at a flat angle now crosses squarely');
+      }
+      if (!swapped) p = shapeLoop(p, L);
+    } else if (kinds('bridge').length) {
+      if (!lengthen('the lap is longer, so the bridges have room for their ramps')) {
+        const c = near(kinds('bridge')[0]);
+        if (!c) break;
+        swap(c);
+      }
+    } else if (kinds('close').length) {
+      if (!pushedHard) {
+        pushedHard = true;
+        p = shapeLoop(p, L, 300);
+      } else if (!lengthen('the lap is longer, so its parts have room between them')) {
+        // Still touching at full length: often next to a crossing, which then goes.
+        const q = kinds('close')[0];
+        const c = near(q);
+        if (!c || Math.hypot(c.x - q.x, c.y - q.y) > 120) break;
+        swap(c);
+      }
+    } else if (!lengthen('the lap is longer, for a straight with room for the start and the pits')) {
+      // No straight clear of bridges for the start and the pits, even at full length: the
+      // crossing on the longest straight goes, else the straightest bit is laid straight.
+      const c = crossingOnStraight(r.points, cross);
+      if (c) swap(c);
+      else {
+        p = shapeLoop(straighten(p, 0.45), L);
+        fixes.add('the longest straight was laid straight for the start and the pits');
+      }
+    }
+  }
+  return best!;
+}
+
+/** A crossing on one of the two longest straights (where the pits would go), if any. */
+function crossingOnStraight(points: Pt[], cross: Crossing[]): Crossing | undefined {
+  const n = points.length;
+  let best: Crossing | undefined;
+  let bestD = 40;
+  for (const run of straightRuns(points).slice(0, 2)) {
+    for (let k = 0; k < run.count; k++) {
+      const q = points[wrap(run.from + k, n)];
+      for (const c of cross) {
+        const d = Math.hypot(c.x - q[0], c.y - q[1]);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return best;
+}
+
+/** Turn the two roads apart where they cross, so they meet at 50 degrees or more (bulging out either side). */
+function squareCrossing(p: Pt[], c: Crossing): Pt[] {
+  const n = p.length;
+  const dir = (k: number): Pt => {
+    const u = p[wrap(k - 3, n)];
+    const v = p[wrap(k + 4, n)];
+    const l = Math.hypot(v[0] - u[0], v[1] - u[1]) || 1;
+    return [(v[0] - u[0]) / l, (v[1] - u[1]) / l];
+  };
+  const u = dir(c.i);
+  const v = dir(c.j);
+  const same = u[0] * v[0] + u[1] * v[1] >= 0 ? 1 : -1;
+  const angle = Math.asin(Math.min(1, c.sin));
+  const a = Math.tan(Math.max(0, (50 * Math.PI) / 180 - angle) / 2);
+  const W = 55;
+  const out = p.map((q) => [...q] as Pt);
+  // Each road turns away from the other's line (lines, not directions: a road driven the other way counts the same).
+  const bend = (idx: number, d: Pt, other: Pt) => {
+    let m: Pt = [-d[1], d[0]];
+    if ((m[0] * other[0] + m[1] * other[1]) * same > 0) m = [-m[0], -m[1]];
+    const reach = Math.round((2.2 * W) / STEP);
+    for (let k = -reach; k <= reach; k++) {
+      const t = k * STEP;
+      const g = a * t * Math.exp(-((t / W) ** 2));
+      const q = out[wrap(idx + k, n)];
+      q[0] += m[0] * g;
+      q[1] += m[1] * g;
+    }
+  };
+  bend(c.i, u, v);
+  bend(c.j, v, u);
+  return out;
+}
+
+/**
+ * Swap a crossing for two corners (a 2-opt move): the lap runs up to the crossing, turns back
+ * along the other road (driven the other way) and meets its own road again past the crossing.
+ * Still one loop, one crossing fewer.
+ */
+function uncross(p: Pt[], c: Crossing): Pt[] {
+  const [i, j] = c.i < c.j ? [c.i, c.j] : [c.j, c.i];
+  return [...p.slice(0, i + 1), ...p.slice(i + 1, j + 1).reverse(), ...p.slice(j + 1)];
+}
+
+/** Where a drawn circuit starts (a control point), and its pit lane when it isn't the whole straight. */
+export interface StartSpot {
+  idx: number;
+  pit?: PitDef;
+}
+
+/**
+ * The start line for a drawn circuit: two thirds along a long straight, with room for the pit
+ * lane, and the grid and pits off any bridge (null if there is no such spot). Where every
+ * straight runs under or over a bridge, the pit lane takes just the clear part of one.
+ */
+export function startFor(points: Pt[]): StartSpot | null {
+  // A pit lane needs 150 m of straight at least; building a Track takes ~50 ms, so only try likely ones.
+  for (const { start: idx, length } of straightRuns(points).slice(0, 3)) {
+    if (length < 130) break;
+    const t = new Track({ name: '', width: SKETCH.width, points: startAt(points, idx), bridges: drawnBridges(points.length, idx, false) });
+    if (t.pit && !startOnBridge(t)) return { idx };
+  }
+  return clearStretchStart(points);
+}
+
+/** The pit lane on the longest stretch that is straight, on the ground, clear of bridges and with room beside it. */
+function clearStretchStart(points: Pt[]): StartSpot | null {
+  const t = new Track({ name: '', width: SKETCH.width, points, bridges: { from: 0 } });
+  const ss = t.samples;
+  const n = ss.length;
+  const spacing = t.length / n;
+  const under = new Set<number>();
+  for (const br of t.bridges) for (let k = -30; k <= 30; k++) under.add(wrap(br.lower + k, n));
+  const need = (q: (typeof ss)[number]) => q.halfWidth + PIT_LANE_INNER + PIT_LANE_WIDTH + 1;
+  const runs: { from: number; len: number; side: 1 | -1 }[] = [];
+  for (const side of [1, -1] as const) {
+    const ok = ss.map((q, i) => Math.abs(q.curvature) < 1 / 110 && q.z - q.ground < 0.2 && !under.has(i) && (side > 0 ? q.maxWallR : q.maxWallL) - need(q) > 0.5);
+    const first = ok.indexOf(false);
+    if (first < 0) continue;
+    let k = 0;
+    while (k < n) {
+      const i = wrap(first + k, n);
+      if (!ok[i]) {
+        k++;
+        continue;
+      }
+      let len = 0;
+      while (len < n && ok[wrap(i + len, n)]) len++;
+      runs.push({ from: i, len, side });
+      k += len;
+    }
+  }
+  runs.sort((p, q) => q.len - p.len);
+  const margin = Math.ceil(45 / spacing);
+  for (const run of runs.slice(0, 4)) {
+    const lane = (run.len - 2 * margin) * spacing;
+    if (lane < 160) break;
+    for (const share of [0.67, 0.85, 0.5]) {
+      const line = run.from + margin + Math.round((run.len - 2 * margin) * share);
+      const idx = wrap(Math.round(((line * spacing) / t.length) * points.length), points.length);
+      // Distances from the new line (a control point lands within a few metres of the sample).
+      const at = (idx / points.length) * t.length;
+      const pit: PitDef = {
+        side: run.side > 0 ? 'right' : 'left',
+        from: Math.round((run.from + margin) * spacing - at),
+        to: Math.round((run.from + run.len - margin) * spacing - at),
+      };
+      const track = new Track({ name: '', width: SKETCH.width, points: startAt(points, idx), bridges: drawnBridges(points.length, idx, false), pit });
+      if (track.pit && !startOnBridge(track)) return { idx, pit };
+    }
+  }
+  return null;
+}
+
+/**
+ * A random freehand-looking circuit in a w x h box (pixels), for "Surprise me": a twisty
+ * polygon that often crosses itself, or a looping curve, drawn with a slightly shaky hand.
+ */
+export function randomSketch(w: number, h: number, rnd: () => number = Math.random): Pt[] {
+  const out: Pt[] = [];
+  const shake = () => (rnd() - 0.5) * 3;
+  if (rnd() < 0.6) {
+    // Corners spread round the box (in order of angle, with a few swapped to make crossings).
+    const k = 8 + Math.floor(rnd() * 8);
+    const corners: { a: number; p: Pt }[] = [];
+    for (let i = 0; i < k; i++) {
+      const a = (i / k) * Math.PI * 2 + (rnd() - 0.5) * 0.6;
+      const r = 0.25 + rnd() * 0.75;
+      corners.push({ a, p: [w / 2 + Math.cos(a) * r * w * 0.45, h / 2 + Math.sin(a) * r * h * 0.45] });
+    }
+    for (let swaps = 1 + Math.floor(rnd() * 3); swaps > 0; swaps--) {
+      const i = Math.floor(rnd() * k);
+      const j = (i + 2) % k;
+      [corners[i], corners[j]] = [corners[j], corners[i]];
+    }
+    for (let i = 0; i < k; i++) {
+      const a = corners[i].p;
+      const b = corners[(i + 1) % k].p;
+      const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3);
+      for (let j = 0; j < steps; j++) out.push([a[0] + ((b[0] - a[0]) * j) / steps + shake(), a[1] + ((b[1] - a[1]) * j) / steps + shake()]);
+    }
+    return out;
+  }
+  // A looping curve: a circle with a few waves on it (some with loops and crossings).
+  const terms: [number, number, number][] = [];
+  for (let i = 0, k = 2 + Math.floor(rnd() * 3); i < k; i++) terms.push([2 + Math.floor(rnd() * 4), 0.15 + rnd() * 0.35, rnd() * Math.PI * 2]);
+  for (let i = 0; i < 500; i++) {
+    const t = (i / 500) * Math.PI * 2;
+    let r = 1;
+    let turn = 0;
+    for (const [f, amp, ph] of terms) {
+      r += amp * Math.sin(f * t + ph);
+      turn += amp * 1.1 * Math.cos(f * t + ph * 1.7);
+    }
+    out.push([w / 2 + Math.cos(t + turn) * r * w * 0.28 + shake(), h / 2 + Math.sin(t + turn) * r * h * 0.28 + shake()]);
+  }
+  return out;
 }
 
 /** Steepest a bridge's ramp may be (rise per metre; Eau Rouge is ~0.17 at full size). */
@@ -422,11 +739,16 @@ export function bestStart(points: Pt[]): number {
 
 /** Start line spots, best first: two thirds along each straight, the longest first. */
 export function startCandidates(points: Pt[]): number[] {
+  return straightRuns(points).map((r) => r.start);
+}
+
+/** The straights (control points, longest first) and where on each the line would go. */
+function straightRuns(points: Pt[]): { start: number; length: number; from: number; count: number }[] {
   const n = points.length;
   const span = Math.max(1, Math.round(16 / CONTROL_STEP));
   const straight = points.map((_, i) => curvatureAt(points, i, span) < 1 / 150);
   const first = straight.indexOf(false);
-  if (first < 0) return [0];
+  if (first < 0) return [{ start: 0, length: perimeter(points), from: 0, count: n }];
   const runs: { at: number; len: number }[] = [];
   let k = 0;
   while (k < n) {
@@ -440,7 +762,7 @@ export function startCandidates(points: Pt[]): number[] {
     runs.push({ at: i, len });
     k += len;
   }
-  return runs.sort((a, b) => b.len - a.len).map((r) => wrap(r.at + Math.floor((r.len * 2) / 3), n));
+  return runs.sort((a, b) => b.len - a.len).map((r) => ({ start: wrap(r.at + Math.floor((r.len * 2) / 3), n), length: r.len * CONTROL_STEP, from: r.at, count: r.len }));
 }
 
 /** The pen started at control point 0: where that is once the lap starts at `startIdx` (maybe reversed). */

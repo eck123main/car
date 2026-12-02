@@ -1,5 +1,5 @@
 import { Track, type TrackSample } from '../track/track';
-import { SETTINGS, SKETCH, drawnBridges, drawnTrackDef, drsProblem, drsZone, sketchToCircuit, startAt, startCandidates, startOnBridge, type Hills, type Pt, type SketchResult } from '../track/sketch';
+import { SETTINGS, SKETCH, drawnBridges, drawnTrackDef, drsProblem, drsZone, fixSketchSteps, randomSketch, startAt, type FixedSketch, type Hills, type Pt } from '../track/sketch';
 import { deleteSavedTrack, saveTrack, savedTracks } from '../tracks/drawn';
 import { circuitSvg } from './home';
 import { el, show } from './ui';
@@ -80,9 +80,8 @@ interface DrawState {
   /** The pen's path, in canvas CSS pixels. */
   stroke: Pt[];
   length: number;
-  result: SketchResult | null;
-  /** Where the start line goes (a control point of the result), picked automatically. */
-  startIdx: number;
+  /** The circuit made of it (fixed up where needed), with its start line and pit lane; null while working. */
+  fixed: FixedSketch | null;
   name: string;
   setting: string;
   hills: Hills;
@@ -90,14 +89,13 @@ interface DrawState {
 }
 
 const HELP =
-  'Draw it in one go, the way you want to race, and finish where you started. Crossing over is fine: the part you draw later goes over on a bridge. The start line, pit lane and DRS zones are placed for you.';
+  "Draw it in one go, the way you want to race, and finish where you started. Cross over as often as you like: the part you draw later goes over on a bridge. Anything that doesn't work as drawn gets fixed for you. The start line, pit lane and DRS zones are placed for you.";
 
 function showDrawer(a: DesignerActions): void {
   const st: DrawState = {
     stroke: [],
     length: SKETCH.defaultLength,
-    result: null,
-    startIdx: 0,
+    fixed: null,
     name: `My circuit ${savedTracks().length + 1}`,
     // A different look each time (scenery only).
     setting: SETTINGS[Math.floor(Math.random() * SETTINGS.length)].id,
@@ -112,15 +110,19 @@ function showDrawer(a: DesignerActions): void {
   const back = el('button', {}, 'Cancel');
   const next = el('button', { class: 'primary' }, 'OK: drive it');
   const save = el('button', {}, 'Save for later');
+  const again = el('button', { title: 'Clear the box and draw it again' }, 'Try again');
+  const surprise = el('button', { title: 'A random twisty circuit' }, 'Surprise me');
 
   // ---------- The circuit as it stands (cached: building a Track takes a few ms).
   let cache: { key: string; track: Track } | null = null;
-  const points = (): Pt[] => (st.result ? startAt(st.result.points, st.startIdx) : []);
-  const bridges = () => drawnBridges(st.result?.points.length ?? 1, st.startIdx, false);
+  const points = (): Pt[] => (st.fixed ? startAt(st.fixed.result.points, st.fixed.startIdx) : []);
+  const bridges = () => drawnBridges(st.fixed?.result.points.length ?? 1, st.fixed?.startIdx ?? 0, false);
+  /** The circuit, once it is drivable. */
   const track = (): Track | null => {
-    if (!st.result || st.result.problems.length) return null;
-    const key = `${st.result.length}|${st.startIdx}`;
-    if (cache?.key !== key) cache = { key, track: new Track({ name: st.name, width: SKETCH.width, points: points(), bridges: bridges() }) };
+    const f = st.fixed;
+    if (!f?.ok) return null;
+    const key = `${f.result.length}|${f.startIdx}|${JSON.stringify(f.pit ?? null)}`;
+    if (cache?.key !== key) cache = { key, track: new Track({ name: st.name, width: SKETCH.width, points: points(), bridges: bridges(), pit: f.pit }) };
     return cache.track;
   };
 
@@ -322,7 +324,7 @@ function showDrawer(a: DesignerActions): void {
   const render = (): void => {
     if (!cssW) fit();
     paper();
-    const r = st.result;
+    const r = st.fixed?.result;
     if (drawing || !r) {
       // The pen line as drawn, with a dot where it started.
       ctx.strokeStyle = '#ff3b30';
@@ -368,24 +370,34 @@ function showDrawer(a: DesignerActions): void {
     scaleBar();
   };
 
-  /** The best start line with room for the pits, off any bridge (else simply the longest straight). */
-  const pickStart = (): number => {
-    const r = st.result;
-    if (!r?.points.length) return 0;
-    const spots = startCandidates(r.points);
-    if (!r.problems.length) {
-      for (const idx of spots.slice(0, 8)) {
-        const t = new Track({ name: st.name, width: SKETCH.width, points: startAt(r.points, idx), bridges: drawnBridges(r.points.length, idx, false) });
-        if (t.pit && !startOnBridge(t)) return idx;
-      }
-    }
-    return spots[0] ?? 0;
-  };
-
-  const process = (): void => {
+  /**
+   * Make the drawing into a circuit, fixing what doesn't work, one step at a time so the page
+   * stays responsive (a hard one takes a few seconds). A new drawing cancels it.
+   */
+  let job = 0;
+  let working = false;
+  const process = (done?: (f: FixedSketch) => void): void => {
     if (st.stroke.length < 2) return;
-    st.result = sketchToCircuit(st.stroke, st.length);
-    st.startIdx = pickStart();
+    const mine = ++job;
+    st.fixed = null;
+    working = true;
+    const steps = fixSketchSteps(st.stroke, st.length);
+    const tick = (): void => {
+      if (mine !== job) return;
+      const r = steps.next();
+      if (r.done) {
+        working = false;
+        st.fixed = r.value;
+        update();
+        done?.(r.value);
+        return;
+      }
+      say(`It doesn't quite work as drawn: improvising a fix${'.'.repeat(1 + (r.value % 3))}`);
+      setTimeout(tick, 0);
+    };
+    say('Building your circuit...');
+    update();
+    setTimeout(tick, 20);
   };
 
   const say = (text: string, bad = false): void => {
@@ -408,25 +420,30 @@ function showDrawer(a: DesignerActions): void {
   name.oninput = () => (st.name = name.value);
   controls.append(...row('Lap length', slider, value), ...row('Name', name));
 
-  /** Ready to drive: a loop with no problems, and a straight off any bridge for the start and pits. */
+  /** Ready to drive: a loop with no problems, and a straight off any bridge for the start and pits (fixSketch checks). */
   const ready = (): Track | null => {
     const t = track();
-    return t?.pit && !startOnBridge(t) ? t : null;
+    return t?.pit ? t : null;
   };
 
   const update = (): void => {
-    const r = st.result;
+    const f = st.fixed;
+    const r = f?.result;
     const t = track();
     const ok = ready();
-    if (!r) say(st.stroke.length ? '' : 'Tip: a big drawing is easier: use the whole box.');
+    const gaveUp = " Couldn't fix it automatically: Try again, or draw it bigger and simpler there.";
+    if (working) {
+      // The note says what is going on.
+    } else if (!r) say(st.stroke.length ? '' : 'Tip: a big drawing is easier: use the whole box. Or press Surprise me.');
     else if (r.problems.some((p) => p.kind === 'short')) say("That isn't a loop: draw all the way round, back to where you started.", true);
-    else if (r.problems.some((p) => p.kind === 'shallow')) say(`Two parts cross at too flat an angle (red rings): cross more squarely (${SKETCH.minCrossAngle}° or more), so one road goes over the other, not along it.`, true);
-    else if (r.problems.some((p) => p.kind === 'bridge')) say("A bridge can't go there (red rings): crossings too close together, or a loop too tight to climb over itself. Spread them out, or make the lap longer.", true);
-    else if (r.problems.length) say('Parts of the track run into each other (red rings). Draw them further apart, or make the lap longer.', true);
-    else if (!ok) say('It needs a longer straight somewhere, off any bridge, for the start line and the pit lane. Draw one in, or make the lap longer.', true);
+    else if (r.problems.some((p) => p.kind === 'shallow')) say(`Two parts cross at too flat an angle (red rings).${gaveUp}`, true);
+    else if (r.problems.some((p) => p.kind === 'bridge')) say(`A bridge can't go there (red rings): crossings too close together.${gaveUp}`, true);
+    else if (r.problems.length) say(`Parts of the track run into each other (red rings).${gaveUp}`, true);
+    else if (!ok) say(`It needs a straight somewhere, off any bridge, for the start line and the pit lane.${gaveUp}`, true);
     else {
       const b = t?.bridges.length ?? 0;
-      say(`Looks good: ${(r.length / 1000).toFixed(2)} km${b ? `, ${b} bridge${b === 1 ? '' : 's'}` : ''}. Press OK to drive it, or draw again.`);
+      const fixed = f!.fixes.length ? ` Fixed for you: ${f!.fixes.join('; ')}.` : '';
+      say(`Looks good: ${(r.length / 1000).toFixed(2)} km${b ? `, ${b} bridge${b === 1 ? '' : 's'}` : ''}.${fixed} Press OK to drive it, or Try again.`);
     }
     next.disabled = save.disabled = !ok;
     render();
@@ -445,6 +462,7 @@ function showDrawer(a: DesignerActions): void {
       name: st.name.trim() || 'My circuit',
       points: points(),
       bridges: bridges(),
+      pit: st.fixed?.pit,
       drsZones: zones.map((z) => drsZone(t, z.start, z.end)),
       hills: st.hills,
       setting: st.setting,
@@ -452,7 +470,37 @@ function showDrawer(a: DesignerActions): void {
     });
     return saveTrack(def).id;
   };
-  back.onclick = () => showTrackDesigner(a);
+  back.onclick = () => {
+    job++;
+    showTrackDesigner(a);
+  };
+  again.onclick = () => {
+    job++;
+    working = false;
+    st.stroke = [];
+    st.fixed = null;
+    say('');
+    update();
+  };
+  /** A random circuit; a few goes until one works. */
+  surprise.onclick = () => {
+    if (!cssW) fit();
+    let tries = 0;
+    const go = (): void => {
+      tries++;
+      st.stroke = randomSketch(cssW, cssH);
+      st.name = name.value = `Surprise ${Math.floor(Math.random() * 900) + 100}`;
+      // Long enough for something twisty.
+      st.length = 3000 + Math.round(Math.random() * 8) * 100;
+      slider.value = String(st.length);
+      value.textContent = `${(st.length / 1000).toFixed(1)} km`;
+      process((f) => {
+        // Keep rolling until it works, and has a bridge or two if it can.
+        if (tries < 6 && (!f.ok || (tries < 4 && !track()?.bridges.length))) go();
+      });
+    };
+    go();
+  };
   save.onclick = () => {
     if (ready()) {
       saveNow();
@@ -472,8 +520,10 @@ function showDrawer(a: DesignerActions): void {
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     drawing = true;
+    job++;
+    working = false;
     st.stroke = [at(e)];
-    st.result = null;
+    st.fixed = null;
     say('');
     render();
   });
@@ -497,7 +547,7 @@ function showDrawer(a: DesignerActions): void {
     el(
       'div',
       { class: 'screen' },
-      el('div', { class: 'card wide draw-card' }, el('h1', {}, 'Draw your ', el('span', {}, 'circuit')), help, canvas, note, controls, el('div', { class: 'buttons' }, next, save, back)),
+      el('div', { class: 'card wide draw-card' }, el('h1', {}, 'Draw your ', el('span', {}, 'circuit')), help, canvas, note, controls, el('div', { class: 'buttons' }, next, save, again, surprise, back)),
     ),
   );
   const resize = (): void => {

@@ -292,9 +292,20 @@ that drives like the real ones. **One screen** (players found four steps of opti
    control point the pen started at, and whether the lap runs against the drawing, so moving the
    start line or reversing never swaps them). Several through one spot stack: ground, 7.5 m, 15 m
    (`applyElevation` in `track.ts` raises each deck until it clears whatever is under it, higher
-   decks get longer ramps; Suzuka's crossover goes through the same code, unchanged). Refused:
+   decks get longer ramps; Suzuka's crossover goes through the same code, unchanged). Problems:
    crossings flatter than 35 degrees, bridges that can't clear or need ramps over 10% (crossings
-   too close, a loop too tight), parts still too close, not a loop; marked with red rings.
+   too close, a loop too tight), parts still too close, no straight for the start and pits.
+   **They are fixed, not refused** (`fixSketch`, players found drawings too often turned down): a flat
+   crossing is bent square (`squareCrossing`: both roads turned apart to 50 degrees, bulging either
+   side), one that stays flat or can't be bridged is swapped for two corners (`uncross`, a 2-opt move:
+   the lap turns back along the other road, still one loop), parts too close are pushed harder apart,
+   then the lap is made longer (to 4 km); where every straight passes a bridge the pit lane takes the
+   clear part of one (`clearStretchStart`, an explicit `pit` from/to). The note says what was changed.
+   It runs a step at a time (`fixSketchSteps`, ~0.1-2 s) so the page stays responsive. Only "not a
+   loop" and the rare drawing it can't fix are left with red rings. `npx tsx scripts/sketch-stress.ts
+   [count] [seed] [-v]` runs random complex drawings through it (200: 104 work as drawn, 95 fixed, 1 not).
+   **Try again** clears the box; **Surprise me** draws a random twisty circuit (`randomSketch`,
+   3.0-3.8 km, rerolled until it works and, if it can, has a bridge).
    Cars on and under a bridge never touch (`onOtherStretches`). 2D: decks with parapets and a
    shadow (`TrackGraphics.drawDecks`), drawn again over cars underneath; 3D: Suzuka's deck,
    parapets and pillars.
@@ -302,8 +313,7 @@ that drives like the real ones. **One screen** (players found four steps of opti
    for the pits and off any bridge (`startCandidates`, `startOnBridge`: the grid and pit lane must be
    clear of bridges and the roads under them), the pit side where there is room, up to 3 DRS zones
    on the longest straights (150-700 m, `drsProblem`), a random setting (`SETTINGS`), gentle hills
-   (`makeElevation`). Only the lap length and a name are asked. No straight fit for the start =
-   refused with a message.
+   (`makeElevation`). Only the lap length and a name are asked (`startFor` picks the start).
 3. **OK: drive it** saves it and goes straight into practice in the class last driven (no car
    picker); "Save for later" goes to the list.
 Saved in this browser (`f1td.drawnTracks`, up to 30, ids `drawn-<time>`), listed in the lobby and

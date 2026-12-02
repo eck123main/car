@@ -5,7 +5,7 @@ import type { PlayerInput } from '../sim/world';
 import { CAR_CLASSES } from '../sim/carClass';
 import { TimeTrial } from '../sim/timeTrial';
 import { onOtherStretches } from '../sim/collisions';
-import { SKETCH, bestStart, drawnBridges, drawnTrackDef, drsProblem, sketchToCircuit, startAt, startCandidates, startOnBridge, type Pt } from './sketch';
+import { SKETCH, bestStart, drawnBridges, drawnTrackDef, drsProblem, fixSketch, randomSketch, sketchToCircuit, startAt, startCandidates, startOnBridge, type FixedSketch, type Pt } from './sketch';
 import { BRIDGE_HEIGHT, Track } from './track';
 
 /** A shaky hand going round a polygon (pixels, y down), a point every ~3 px. */
@@ -239,4 +239,91 @@ describe('drawing a circuit', () => {
     const corner = track.samples.reduce((a, b) => (Math.abs(b.curvature) > Math.abs(a.curvature) ? b : a));
     expect(drsProblem(track, { start: (corner.s - 100 + track.length) % track.length, end: (corner.s + 100) % track.length }, [])).toMatch(/straight/);
   });
+});
+
+/** A seeded random number source (0-1). */
+function seeded(seed: number): () => number {
+  let s = seed;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return s / 2147483647;
+  };
+}
+
+/** The track a fixed drawing makes (as the Draw a track screen saves it). */
+function fixedTrack(f: FixedSketch): Track {
+  const pts = f.result.points;
+  return new Track(drawnTrackDef({ name: 'Fixed', points: startAt(pts, f.startIdx), bridges: drawnBridges(pts.length, f.startIdx, false), pit: f.pit, hills: 'gentle', setting: 'country', seed: 2 }));
+}
+
+describe('fixing drawings that do not work as drawn', () => {
+  it('a flat crossing is turned into a square one, and drives', () => {
+    // Two long sides meeting at ~15 degrees, refused as drawn.
+    const shallow: Pt[] = [];
+    for (let k = 0; k < 400; k++) {
+      const t = (k / 400) * Math.PI * 2;
+      shallow.push([400 * Math.sin(t), 35 * Math.sin(2 * t)]);
+    }
+    expect(sketchToCircuit(shallow, 2600).problems.length).toBeGreaterThan(0);
+    const f = fixSketch(shallow, 2600);
+    expect(f.ok).toBe(true);
+    expect(f.result.problems).toEqual([]);
+    expect(f.fixes.length).toBeGreaterThan(0);
+    const track = fixedTrack(f);
+    expect(track.pit).not.toBeNull();
+    expect(startOnBridge(track)).toBe(false);
+    expect(cleanLapOn(track)).not.toBeNull();
+  });
+
+  it('a drawing that already works is left as it is', () => {
+    const f = fixSketch(hand(L_SHAPE), 2400);
+    expect(f.ok).toBe(true);
+    expect(f.fixes).toEqual([]);
+    expect(f.result.points).toEqual(sketchToCircuit(hand(L_SHAPE), 2400).points);
+  });
+
+  it('random twisty circuits (Surprise me) nearly all come out drivable', () => {
+    let ok = 0;
+    for (let seed = 1; seed <= 20; seed++) if (fixSketch(randomSketch(800, 500, seeded(seed)), 2600).ok) ok++;
+    expect(ok).toBeGreaterThanOrEqual(19);
+  }, 60_000);
+
+  it('fixed circuits, swapped crossings and pit lanes on part of a straight, get a clean hard bot lap', () => {
+    // Seed 2: a crossing squared, another swapped into two corners. Seed 3: squared, longer, 3 bridges,
+    // the pit lane on the clear part of a straight. Seed 9: longer, pit lane on part of a straight.
+    for (const seed of [2, 3, 9]) {
+      const f = fixSketch(randomSketch(800, 500, seeded(seed)), 2600);
+      expect(f.ok).toBe(true);
+      const track = fixedTrack(f);
+      expect(track.pit).not.toBeNull();
+      // Parts of the lap never run onto each other (bar where they cross on a bridge).
+      const n = track.samples.length;
+      const atBridge = (i: number) => track.bridges.some((b) => [b.lower, b.upper].some((k) => Math.min(Math.abs(i - k), n - Math.abs(i - k)) < 30));
+      track.samples.forEach((q, i) => {
+        if (!atBridge(i)) expect(Math.min(q.maxWallL, q.maxWallR)).toBeGreaterThan(q.halfWidth);
+      });
+      expect(Math.max(...track.samples.map((q) => Math.abs(q.curvature)))).toBeLessThan(1 / 13);
+      expect(cleanLapOn(track)).not.toBeNull();
+    }
+  }, 60_000);
+
+  it('bots race a weekend with stops where the pit lane is only part of a straight', () => {
+    const f = fixSketch(randomSketch(800, 500, seeded(9)), 2600);
+    expect(f.pit?.from).toBeDefined();
+    const track = fixedTrack(f);
+    const grid: Difficulty[] = ['hard', 'medium', 'easy', 'hard'];
+    const players = grid.map((d, i) => ({ id: `b${i}`, name: `${d} ${i}`, color: 'red' }));
+    const session = new Session(track, { ...DEFAULT_SETTINGS, trackId: 'drawn-fixed', laps: 3, qualifying: false }, players);
+    const bots = grid.map((d, i) => new BotDriver(track, `b${i}`, d, CAR_CLASSES.f1.params));
+    const dt = 1 / 120;
+    for (let t = 0; t < 900 && session.phase !== 'finished'; t += dt) {
+      const ctx = { phase: session.phase, raceStart: session.raceStart, laps: 3, mandatoryStop: true };
+      const inputs = new Map<string, PlayerInput>();
+      for (const b of bots) inputs.set(b.id, b.drive(session.world, ctx, dt));
+      session.step(dt, inputs);
+    }
+    expect(session.phase).toBe('finished');
+    expect(session.standings().filter((q) => q.status === 'dnf')).toHaveLength(0);
+    expect(session.world.racers.every((r) => r.pit.stops >= 1)).toBe(true);
+  }, 120_000);
 });
