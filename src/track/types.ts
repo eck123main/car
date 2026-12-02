@@ -24,6 +24,11 @@ export interface TrackDef {
    * other way to the drawing. (Suzuka's crossover landmark works the same, from the start line.)
    */
   bridges?: { from: number; reverse?: boolean };
+  /**
+   * Crossings that are crossroads instead of bridges (drawn tracks): both roads meet at the same
+   * height and cars on them can hit each other. Each is the crossing's position (m, like points).
+   */
+  crossroads?: [number, number][];
 }
 
 export interface ElevationDef {

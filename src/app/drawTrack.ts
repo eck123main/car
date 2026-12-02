@@ -1,5 +1,5 @@
 import { Track, type TrackSample } from '../track/track';
-import { SETTINGS, SKETCH, drawnBridges, drawnTrackDef, drsProblem, drsZone, fixSketchSteps, randomSketch, startAt, type FixedSketch, type Hills, type Pt } from '../track/sketch';
+import { SETTINGS, SKETCH, crossingsOf, drawnBridges, drawnTrackDef, drsProblem, drsZone, fixSketchSteps, randomSketch, startAt, withCrossroads, type FixedSketch, type Hills, type Pt } from '../track/sketch';
 import { deleteSavedTrack, saveTrack, savedTracks } from '../tracks/drawn';
 import { circuitSvg } from './home';
 import { el, show } from './ui';
@@ -89,7 +89,7 @@ interface DrawState {
 }
 
 const HELP =
-  "Draw it in one go, the way you want to race, and finish where you started. Cross over as often as you like: the part you draw later goes over on a bridge. Anything that doesn't work as drawn gets fixed for you. The start line, pit lane and DRS zones are placed for you.";
+  "Draw it in one go, the way you want to race, and finish where you started. Cross over as often as you like: the part you draw later goes over on a bridge, or tap a crossing to make it a crossroads (both roads meet, and cars can too). Anything that doesn't work as drawn gets fixed for you. The start line, pit lane and DRS zones are placed for you.";
 
 function showDrawer(a: DesignerActions): void {
   const st: DrawState = {
@@ -121,8 +121,8 @@ function showDrawer(a: DesignerActions): void {
   const track = (): Track | null => {
     const f = st.fixed;
     if (!f?.ok) return null;
-    const key = `${f.result.length}|${f.startIdx}|${JSON.stringify(f.pit ?? null)}`;
-    if (cache?.key !== key) cache = { key, track: new Track({ name: st.name, width: SKETCH.width, points: points(), bridges: bridges(), pit: f.pit }) };
+    const key = `${f.result.length}|${f.startIdx}|${JSON.stringify(f.pit ?? null)}|${JSON.stringify(f.result.crossroads)}`;
+    if (cache?.key !== key) cache = { key, track: new Track({ name: st.name, width: SKETCH.width, points: points(), bridges: bridges(), pit: f.pit, crossroads: f.result.crossroads }) };
     return cache.track;
   };
 
@@ -307,6 +307,73 @@ function showDrawer(a: DesignerActions): void {
     ctx.stroke();
   };
 
+  /** Where the circuit crosses itself (cached per result): the player taps one to switch bridge / crossroads. */
+  let crossCache: { of: FixedSketch; list: Pt[] } | null = null;
+  const crossList = (): Pt[] => {
+    const f = st.fixed;
+    if (!f) return [];
+    if (crossCache?.of !== f) crossCache = { of: f, list: crossingsOf(f.result.points) };
+    return crossCache.list;
+  };
+  const isLevel = (q: Pt) => (st.fixed?.result.crossroads ?? []).some(([x, y]) => Math.hypot(x - q[0], y - q[1]) < 30);
+
+  /** A tag on each crossing saying what it is (tap to switch); crossroads get a yellow box junction. */
+  const drawCrossings = (): void => {
+    const t = track();
+    if (t) {
+      ctx.strokeStyle = '#f2c230';
+      ctx.lineWidth = 1.5;
+      for (const c of t.crossroads) {
+        const box = t.crossroadsBox(c).map(([x, y]) => px(x, y));
+        ctx.beginPath();
+        box.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+        ctx.closePath();
+        ctx.moveTo(box[0][0], box[0][1]);
+        ctx.lineTo(box[2][0], box[2][1]);
+        ctx.moveTo(box[1][0], box[1][1]);
+        ctx.lineTo(box[3][0], box[3][1]);
+        ctx.stroke();
+      }
+    }
+    ctx.font = '600 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const q of crossList()) {
+      const [x, y] = px(q[0], q[1]);
+      const level = isLevel(q);
+      const label = level ? 'CROSSROADS' : 'BRIDGE';
+      const w = ctx.measureText(label).width + 12;
+      const ty = y - 22;
+      ctx.fillStyle = level ? 'rgba(242, 194, 48, 0.92)' : 'rgba(20, 24, 30, 0.85)';
+      ctx.strokeStyle = level ? '#f2c230' : '#c9ccd3';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, ty - 8, w, 16, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = level ? '#1b1b1b' : '#e9ecf1';
+      ctx.fillText(label, x, ty + 0.5);
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+  };
+
+  /** Switch crossings between bridge and crossroads (all of them, or the ones given). */
+  const setCrossroads = (level: Pt[]): void => {
+    if (!st.fixed) return;
+    st.fixed = withCrossroads(st.fixed, level);
+    update();
+  };
+  /** The crossing (or its tag) under a tap, if any. */
+  const crossingAt = (x: number, y: number): Pt | null => {
+    if (!st.fixed || working || drawing) return null;
+    for (const q of crossList()) {
+      const [cx, cy] = px(q[0], q[1]);
+      if (Math.hypot(cx - x, cy - y) < 18 || (Math.abs(cx - x) < 40 && Math.abs(cy - 22 - y) < 11)) return q;
+    }
+    return null;
+  };
+
   /** A 100 m bar, bottom left, for scale. */
   const scaleBar = (): void => {
     const len = 100 * view.s;
@@ -351,6 +418,7 @@ function showDrawer(a: DesignerActions): void {
     const t = track();
     fitView(points());
     if (t) drawTrack(t);
+    if (!working) drawCrossings();
     else {
       // Problems: the line in grey, red rings where it goes wrong.
       ctx.strokeStyle = '#6a6d75';
@@ -418,7 +486,13 @@ function showDrawer(a: DesignerActions): void {
   };
   const name = el('input', { type: 'text', value: st.name, maxLength: 40 });
   name.oninput = () => (st.name = name.value);
-  controls.append(...row('Lap length', slider, value), ...row('Name', name));
+  const crossingsPick = el('select', {}, el('option', { value: 'bridge' }, 'Bridges'), el('option', { value: 'crossroads' }, 'Crossroads'), el('option', { value: 'mixed' }, 'Mixed (tap a crossing)'));
+  crossingsPick.onchange = () => {
+    if (crossingsPick.value === 'mixed') return;
+    setCrossroads(crossingsPick.value === 'crossroads' ? crossList() : []);
+  };
+  const crossingsRow = row('Crossings', crossingsPick);
+  controls.append(...row('Lap length', slider, value), ...row('Name', name), ...crossingsRow);
 
   /** Ready to drive: a loop with no problems, and a straight off any bridge for the start and pits (fixSketch checks). */
   const ready = (): Track | null => {
@@ -442,10 +516,18 @@ function showDrawer(a: DesignerActions): void {
     else if (!ok) say(`It needs a straight somewhere, off any bridge, for the start line and the pit lane.${gaveUp}`, true);
     else {
       const b = t?.bridges.length ?? 0;
+      const x = t?.crossroads.length ?? 0;
+      const parts = [`${(r.length / 1000).toFixed(2)} km`, b ? `${b} bridge${b === 1 ? '' : 's'}` : '', x ? `${x} crossroads` : ''].filter(Boolean);
       const fixed = f!.fixes.length ? ` Fixed for you: ${f!.fixes.join('; ')}.` : '';
-      say(`Looks good: ${(r.length / 1000).toFixed(2)} km${b ? `, ${b} bridge${b === 1 ? '' : 's'}` : ''}.${fixed} Press OK to drive it, or Try again.`);
+      const tap = b + x ? ' Tap a crossing to switch bridge / crossroads.' : '';
+      say(`Looks good: ${parts.join(', ')}.${fixed}${tap} Press OK to drive it, or Try again.`);
     }
     next.disabled = save.disabled = !ok;
+    // The crossings setting: only when there are some, showing what they are now.
+    const all = crossList();
+    const levels = all.filter(isLevel).length;
+    for (const e of crossingsRow) e.style.display = all.length && !working ? '' : 'none';
+    crossingsPick.value = levels === 0 ? 'bridge' : levels === all.length ? 'crossroads' : 'mixed';
     render();
   };
 
@@ -463,6 +545,7 @@ function showDrawer(a: DesignerActions): void {
       points: points(),
       bridges: bridges(),
       pit: st.fixed?.pit,
+      crossroads: st.fixed?.result.crossroads,
       drsZones: zones.map((z) => drsZone(t, z.start, z.end)),
       hills: st.hills,
       setting: st.setting,
@@ -496,7 +579,16 @@ function showDrawer(a: DesignerActions): void {
       value.textContent = `${(st.length / 1000).toFixed(1)} km`;
       process((f) => {
         // Keep rolling until it works, and has a bridge or two if it can.
-        if (tries < 6 && (!f.ok || (tries < 4 && !track()?.bridges.length))) go();
+        const t = track();
+        if (tries < 6 && (!f.ok || (tries < 4 && !t?.bridges.length))) go();
+        // Half the time its crossings are crossroads (if it still works that way).
+        else if (f.ok && t?.bridges.length && Math.random() < 0.5) {
+          const level = withCrossroads(f, crossList());
+          if (level.ok) {
+            st.fixed = level;
+            update();
+          }
+        }
       });
     };
     go();
@@ -518,6 +610,13 @@ function showDrawer(a: DesignerActions): void {
     return [e.clientX - rect.left, e.clientY - rect.top];
   };
   canvas.addEventListener('pointerdown', (e) => {
+    const [tx, ty] = at(e);
+    const hitCrossing = crossingAt(tx, ty);
+    if (hitCrossing) {
+      const level = st.fixed!.result.crossroads;
+      setCrossroads(isLevel(hitCrossing) ? level.filter(([x, y]) => Math.hypot(x - hitCrossing[0], y - hitCrossing[1]) >= 30) : [...level, hitCrossing]);
+      return;
+    }
     canvas.setPointerCapture(e.pointerId);
     drawing = true;
     job++;

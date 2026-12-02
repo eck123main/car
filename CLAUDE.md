@@ -304,8 +304,19 @@ that drives like the real ones. **One screen** (players found four steps of opti
    It runs a step at a time (`fixSketchSteps`, ~0.1-2 s) so the page stays responsive. Only "not a
    loop" and the rare drawing it can't fix are left with red rings. `npx tsx scripts/sketch-stress.ts
    [count] [seed] [-v]` runs random complex drawings through it (200: 104 work as drawn, 95 fixed, 1 not).
+   **Crossroads** (`TrackDef.crossroads`: positions of crossings that are level, `Track.crossroads`): tap a
+   crossing's tag (BRIDGE / CROSSROADS) or set "Crossings" to switch; the fixer also makes a crossing that
+   can't be bridged (45 degrees or squarer) a crossroads before lengthening or swapping. Both roads are laid
+   flat at one height over ~24 m and eased back into the hills (`flattenCrossroads`; the one drawn on top 4 cm
+   higher so 3D never flickers). Each road's edge lines, kerbs, run-off and walls stop short of the other road
+   (`clearR` / `clearL`, 2D `trackGraphics.ts`, 3D `trackMesh.ts` and `wallShown`); a yellow box junction is
+   painted (`crossroadsBox`). Cars on the two roads collide there (`Track.atCrossroads` in
+   `resolveCollisions`), never penalised (who had the right of way is unclear). Bots give way to a car on the
+   other road that gets there first (`BotDriver.giveWay`: slow to arrive after it, or stop short if it's in
+   it). The grid and pits keep 90 m away. Physics walls stay per stretch, so a car running wide in the middle
+   meets its own road's (invisible) wall there.
    **Try again** clears the box; **Surprise me** draws a random twisty circuit (`randomSketch`,
-   3.0-3.8 km, rerolled until it works and, if it can, has a bridge).
+   3.0-3.8 km, rerolled until it works and, if it can, has a bridge; half the time its crossings are crossroads).
    Cars on and under a bridge never touch (`onOtherStretches`). 2D: decks with parapets and a
    shadow (`TrackGraphics.drawDecks`), drawn again over cars underneath; 3D: Suzuka's deck,
    parapets and pillars.

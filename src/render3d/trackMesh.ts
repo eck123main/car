@@ -16,6 +16,7 @@ const COLORS = {
   gravel: '#c9b483',
   runoff: '#5a6670',
   asphalt: '#4a4b50',
+  box: '#f2c230',
   pit: '#5b5c62',
   line: '#ececec',
   kerbRed: '#d22b2b',
@@ -141,6 +142,8 @@ export function wallShown(track: Track, s: TrackSample, side: number): boolean {
 
 function realWall(track: Track, s: TrackSample, i: number, side: number): boolean {
   const wall = side > 0 ? s.wallR : s.wallL;
+  // At a crossroads, not across the other road.
+  if ((side > 0 ? s.clearR : s.clearL) < wall + 1) return false;
   // A little in from the face, so a wall exactly on the edge counts as there.
   const off = wall - 0.05;
   const hit = track.query(s.x + s.nx * side * off, s.y + s.ny * side * off, i);
@@ -202,6 +205,12 @@ export function buildTrackMeshes(track: Track, look: GroundLook = COLORS, ground
     band(ground, a, b, -(ha - EDGE_LINE_IN), ha - EDGE_LINE_IN, -(hb - EDGE_LINE_IN), hb - EDGE_LINE_IN, COLORS.asphalt);
     for (const side of [1, -1] as const) {
       const r = side === 1;
+      // At a crossroads nothing of this road's edge is drawn over the other road (clearR / clearL).
+      const clear = Math.min(r ? a.clearR : a.clearL, r ? b.clearR : b.clearL);
+      if (clear < Math.max(ha, hb)) {
+        band(ground, a, b, side * (ha - EDGE_LINE_IN), side * ha, side * (hb - EDGE_LINE_IN), side * hb, COLORS.asphalt);
+        continue;
+      }
       band(ground, a, b, side * (ha - EDGE_LINE_IN), side * (ha - EDGE_LINE_OUT), side * (hb - EDGE_LINE_IN), side * (hb - EDGE_LINE_OUT), COLORS.line);
       band(ground, a, b, side * (ha - EDGE_LINE_OUT), side * ha, side * (hb - EDGE_LINE_OUT), side * hb, COLORS.asphalt);
 
@@ -213,16 +222,17 @@ export function buildTrackMeshes(track: Track, look: GroundLook = COLORS, ground
         ca = ha + a.pitWidth;
         cb = hb + b.pitWidth;
         band(ground, a, b, side * ha, side * ca, side * hb, side * cb, COLORS.pit);
-      } else if (r ? a.kerbR : a.kerbL) {
+      } else if ((r ? a.kerbR : a.kerbL) && clear >= Math.max(ha, hb) + KERB_WIDTH) {
         ca = ha + KERB_WIDTH;
         cb = hb + KERB_WIDTH;
         const color = Math.floor(a.s / 2) % 2 === 0 ? COLORS.kerbRed : COLORS.kerbWhite;
         band(ground, a, b, side * ha, side * ca, side * hb, side * cb, color);
       }
-      const wa = Math.max(r ? a.wallR : a.wallL, ca);
-      const wb = Math.max(r ? b.wallR : b.wallL, cb);
+      const wa = Math.max(Math.min(r ? a.wallR : a.wallL, clear), ca);
+      const wb = Math.max(Math.min(r ? b.wallR : b.wallL, clear), cb);
       const surface = r ? a.surfR : a.surfL;
       if (wa > ca + 0.01 || wb > cb + 0.01) band(ground, a, b, side * ca, side * wa, side * cb, side * wb, runoffColor(surface, a.s, look));
+      if (clear < Math.max(r ? a.wallR : a.wallL, r ? b.wallR : b.wallL) + 1) continue;
 
       // The wall: its face, its top, and a coloured band on tyre walls. Not where it isn't really there.
       if (!pit && (!wallShown(track, a, side) || !wallShown(track, b, side))) continue;
@@ -283,6 +293,20 @@ export function buildTrackMeshes(track: Track, look: GroundLook = COLORS, ground
   for (const zone of track.drsZones) {
     across(zone.detect, COLORS.drsDetect);
     across(zone.start, COLORS.drsStart);
+  }
+  // Yellow box junctions at crossroads: the outline and both diagonals, on the road drawn on top.
+  for (const c of track.crossroads) {
+    const box = track.crossroadsBox(c);
+    const top = ss[c.b].z + 0.01;
+    const line = (p: [number, number], q: [number, number]) => {
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      const ox = (-(q[1] - p[1]) / len) * 0.2;
+      const oy = ((q[0] - p[0]) / len) * 0.2;
+      paint.quad([p[0] - ox, top, p[1] - oy], [q[0] - ox, top, q[1] - oy], [q[0] + ox, top, q[1] + oy], [p[0] + ox, top, p[1] + oy], COLORS.box, true);
+    };
+    for (let k = 0; k < 4; k++) line(box[k], box[(k + 1) % 4]);
+    line(box[0], box[2]);
+    line(box[1], box[3]);
   }
   // Pit entry and exit lines across the lane.
   if (track.pit) {

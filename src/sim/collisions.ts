@@ -289,8 +289,9 @@ export function resolveCollisions(track: Track, racers: Racer[], time: number, c
       const cb = b.car;
       if (Math.abs(ca.x - cb.x) > 7 || Math.abs(ca.y - cb.y) > 7) continue;
       // Different parts of the lap that pass close by (Suzuka's bridge goes over the other
-      // road): those cars can't touch.
-      if (onOtherStretches(track, ca, cb)) continue;
+      // road): those cars can't touch. At a crossroads they can.
+      const crossing = onOtherStretches(track, ca, cb);
+      if (crossing && !track.atCrossroads(ca.trackIndex, cb.trackIndex)) continue;
       const hit = overlap(box(ca), box(cb));
       if (!hit) continue;
       const { nx, ny, depth, px, py } = hit;
@@ -321,7 +322,8 @@ export function resolveCollisions(track: Track, racers: Racer[], time: number, c
       // Judge before the impulse changes the velocities.
       const impact = -vn;
       const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-      const judged = impact >= PENALTY_MIN_IMPACT && time - (cooldowns.get(key) ?? -Infinity) > PAIR_COOLDOWN;
+      // A hit across a crossroads (cars on different roads) is never anyone's fault for sure: no penalty.
+      const judged = !crossing && impact >= PENALTY_MIN_IMPACT && time - (cooldowns.get(key) ?? -Infinity) > PAIR_COOLDOWN;
       const verdict = judged ? judge(track, a, b, nx, ny, px, py, time) : null;
       const atFault = verdict?.atFault ?? null;
 

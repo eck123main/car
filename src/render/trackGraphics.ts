@@ -91,6 +91,8 @@ export class TrackGraphics {
   private readonly drsDetect = new Path2D();
   private readonly drsStart = new Path2D();
   private readonly drsLabels: { x: number; y: number; angle: number }[] = [];
+  /** Yellow box junctions painted where the track crosses itself at a crossroads. */
+  private readonly boxes = new Path2D();
   /** Grandstands, trees and the like around the track (the game only, not the editor). */
   private scenery: Scenery | null;
   /** Words painted in the run-off, from the track's 'wallText' landmarks (the game only). */
@@ -124,6 +126,13 @@ export class TrackGraphics {
     }
 
     this.decks = buildDecks(ss);
+    for (const c of track.crossroads) {
+      const [p0, p1, p2, p3] = track.crossroadsBox(c);
+      this.boxes.moveTo(...p0);
+      for (const p of [p1, p2, p3, p0, p2]) this.boxes.lineTo(...p);
+      this.boxes.moveTo(...p1);
+      this.boxes.lineTo(...p3);
+    }
 
     // In the game the boards are drawn live (cars knock them flying: trackProps.ts).
     this.brakeBoards = options.scenery ? [] : findBrakeBoards(track);
@@ -250,6 +259,10 @@ export class TrackGraphics {
     ctx.lineWidth = 0.25;
     ctx.strokeStyle = COLORS.edgeLine;
     for (const c of visible) ctx.stroke(c.edgeLines);
+
+    ctx.lineWidth = 0.4;
+    ctx.strokeStyle = '#f2c230';
+    ctx.stroke(this.boxes);
 
     ctx.fillStyle = '#ffffff';
     ctx.fill(this.startLine[0]);
@@ -433,12 +446,14 @@ function buildChunk(part: TrackSample[], pitSide: 1 | -1): Chunk {
   strip(asphalt, part, (t) => edge(t, 'R', t.halfWidth), (t) => edge(t, 'L', t.halfWidth));
   for (const side of ['R', 'L'] as Side[]) {
     const wall = (t: TrackSample) => (side === 'R' ? t.wallR : t.wallL);
-    polyline(edgeLines, part, (t) => edge(t, side, t.halfWidth - 0.4));
-    polyline(walls, part, (t) => edge(t, side, wall(t)));
+    // At a crossroads, lines, kerbs and walls stop short of the other road (clearR / clearL).
+    const clear = (t: TrackSample) => (side === 'R' ? t.clearR : t.clearL);
+    for (const run of runs(part, (t) => clear(t) >= t.halfWidth - 0.4)) polyline(edgeLines, run, (t) => edge(t, side, t.halfWidth - 0.4));
+    for (const run of runs(part, (t) => clear(t) >= wall(t) + 0.7)) polyline(walls, run, (t) => edge(t, side, wall(t)));
     for (const run of runs(part, (t) => (side === 'R' ? t.surfR : t.surfL) === 'gravel')) {
-      strip(gravel, run, (t) => edge(t, side, t.halfWidth), (t) => edge(t, side, wall(t)));
+      strip(gravel, run, (t) => edge(t, side, t.halfWidth), (t) => edge(t, side, Math.min(wall(t), clear(t))));
     }
-    for (const run of runs(part, (t) => (side === 'R' ? t.kerbR : t.kerbL))) {
+    for (const run of runs(part, (t) => (side === 'R' ? t.kerbR : t.kerbL) && clear(t) >= t.halfWidth + KERB_WIDTH)) {
       const path = new Path2D();
       polyline(path, run, (t) => edge(t, side, t.halfWidth + KERB_CENTRE));
       kerbs.push({ path, s: run[0].s });

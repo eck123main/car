@@ -49,6 +49,10 @@ export function parseTrackDef(data: unknown): TrackDef {
     const b = d.bridges as Record<string, unknown>;
     if (typeof b.from === 'number' && Number.isInteger(b.from) && b.from >= 0 && b.from < points.length) def.bridges = { from: b.from, ...(b.reverse === true ? { reverse: true } : {}) };
   }
+  if (Array.isArray(d.crossroads)) {
+    const list = d.crossroads.filter((p): p is [number, number] => Array.isArray(p) && p.length === 2 && p.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e5));
+    if (list.length) def.crossroads = list.slice(0, 20).map(([x, y]) => [x, y]);
+  }
   return def;
 }
 

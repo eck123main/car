@@ -75,6 +75,12 @@ export interface TrackSample {
   vcurv: number;
   /** On a bridge with another part of the track underneath. */
   deck: boolean;
+  /**
+   * At a crossroads: how far out from the centreline (m) the road's own edge, kerb, run-off and
+   * wall may be drawn on each side before they would cover the other road (Infinity elsewhere).
+   */
+  clearR: number;
+  clearL: number;
 }
 
 /** How a slope acts on a car: see Track.slope. */
@@ -127,12 +133,64 @@ export class Track {
     const over = def.bridges ?? (def.scenery?.landmarks?.some((l) => l.type === 'crossover') ? { from: 0 } : null);
     const from = over ? ((over.from % def.points.length) / def.points.length) * this.length : 0;
     const order = over ? (s: number) => (over.reverse ? this.forwardDistance(s, from) : this.forwardDistance(from, s)) : null;
-    this.bridges = applyElevation(this.samples, def.elevation, order);
+    const crossed = applyElevation(this.samples, def.elevation, order, def.crossroads ?? []);
+    this.bridges = crossed.bridges;
+    this.crossroads = crossed.crossroads;
+    this.markCrossroads();
     this.hilly = this.samples.some((s) => s.grade !== 0);
   }
 
   /** Where the track crosses itself, with a bridge over (see applyElevation). */
   readonly bridges: Bridge[];
+  /** Where it crosses itself at the same height: a crossroads (the two roads' samples there). */
+  readonly crossroads: Crossroads[];
+
+  /**
+   * Are track samples i and j on the two roads of one crossroads, close to it? Cars there can
+   * hit each other although they are on different stretches of the lap.
+   */
+  atCrossroads(i: number | null, j: number | null): boolean {
+    if (i === null || j === null || !this.crossroads.length) return false;
+    const n = this.samples.length;
+    const near = (p: number, q: number) => Math.min(Math.abs(p - q), n - Math.abs(p - q)) <= CROSSROADS_REACH;
+    return this.crossroads.some((c) => (near(i, c.a) && near(j, c.b)) || (near(i, c.b) && near(j, c.a)));
+  }
+
+  /** The square where a crossroads' two roads overlap (a parallelogram, corners in order), for its painted box junction. */
+  crossroadsBox(c: Crossroads): [number, number][] {
+    const a = this.samples[c.a];
+    const b = this.samples[c.b];
+    const sin = Math.max(0.3, Math.abs(a.tx * b.ty - a.ty * b.tx));
+    const ua = b.halfWidth / sin;
+    const ub = a.halfWidth / sin;
+    const p = (i: number, j: number): [number, number] => [c.x + a.tx * ua * i + b.tx * ub * j, c.y + a.ty * ua * i + b.ty * ub * j];
+    return [p(-1, -1), p(1, -1), p(1, 1), p(-1, 1)];
+  }
+
+  /** Each road's edge, kerbs, run-off and walls stop where they would run onto the other road (clearR / clearL). */
+  private markCrossroads(): void {
+    const n = this.samples.length;
+    for (const c of this.crossroads) {
+      for (const [own, other] of [[c.a, c.b], [c.b, c.a]]) {
+        for (let k = -CROSSROADS_REACH * 2; k <= CROSSROADS_REACH * 2; k++) {
+          const s = this.samples[(((own + k) % n) + n) % n];
+          for (const side of [1, -1]) {
+            const wall = (side > 0 ? s.wallR : s.wallL) + 1;
+            let clear = Infinity;
+            for (let off = s.halfWidth - 0.6; off <= wall; off += 0.25) {
+              const hit = this.queryNear(s.x + s.nx * off * side, s.y + s.ny * off * side, other, CROSSROADS_REACH * 2);
+              if (hit && Math.abs(hit.d) <= hit.sample.halfWidth + 0.2) {
+                clear = off;
+                break;
+              }
+            }
+            if (side > 0) s.clearR = Math.min(s.clearR, clear);
+            else s.clearL = Math.min(s.clearL, clear);
+          }
+        }
+      }
+    }
+  }
 
   /** Track has hills (otherwise slope() is always null). */
   readonly hilly: boolean;
@@ -579,6 +637,8 @@ function buildSamples(pts: Pt[], halfWidth: number): TrackSample[] {
       grade: 0,
       vcurv: 0,
       deck: false,
+      clearR: Infinity,
+      clearL: Infinity,
     });
   }
   limitWallsByClearance(samples);
@@ -597,6 +657,22 @@ export interface Bridge {
   lower: number;
   upper: number;
 }
+
+/** A crossroads: the samples of the two roads where they cross at the same height (b drawn on top). */
+export interface Crossroads {
+  a: number;
+  b: number;
+  x: number;
+  y: number;
+}
+
+/** Samples either side of a crossroads where its two roads count as one place (cars meet, walls give way). */
+const CROSSROADS_REACH = 30;
+/** A crossroads is flat this far either side (m), then eases back to the land over CROSSROADS_EASE. */
+const CROSSROADS_FLAT = 24;
+const CROSSROADS_EASE = 140;
+/** The road drawn on top at a crossroads sits this much higher, so the two never flicker in 3D. */
+const CROSSROADS_LIFT = 0.04;
 
 /**
  * Where the centreline crosses itself, each crossing once, as the nearest pair of samples
@@ -641,7 +717,7 @@ function findCrossings(samples: TrackSample[], order: (s: number) => number): Br
  * later in the lap; a drawn track: drawn later). Where several cross at one spot they stack,
  * each a deck higher. Then the slope and its change at every sample, which the car physics uses.
  */
-function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefined, order: ((s: number) => number) | null): Bridge[] {
+function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefined, order: ((s: number) => number) | null, level: [number, number][]): { bridges: Bridge[]; crossroads: Crossroads[] } {
   const n = samples.length;
   if (elevation) {
     // A cubic B-spline through the heights: smooth slope and smooth change of slope, so a
@@ -660,7 +736,12 @@ function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefi
         ((1 - t) ** 3 * p(i - 1) + (3 * t3 - 6 * t2 + 4) * p(i) + (-3 * t3 + 3 * t2 + 3 * t + 1) * p(i + 1) + t3 * p(i + 2)) / 6;
     }
   }
-  const bridges = order ? findCrossings(samples, order) : [];
+  const all = order || level.length ? findCrossings(samples, order ?? ((s) => s)) : [];
+  // Crossings marked as crossroads (within 30 m of one of the points) stay at ground level.
+  const isLevel = (b: Bridge) => level.some(([x, y]) => Math.hypot(samples[b.lower].x - x, samples[b.lower].y - y) < 30);
+  const crossroads: Crossroads[] = all.filter(isLevel).map((b) => ({ a: b.lower, b: b.upper, x: samples[b.lower].x, y: samples[b.lower].y }));
+  const bridges = order ? all.filter((b) => !isLevel(b)) : [];
+  flattenCrossroads(samples, crossroads);
   if (bridges.length && order) {
     const at = (i: number) => samples[((i % n) + n) % n];
     // Each bridge's deck height, raised until it clears whatever is underneath (which may be a
@@ -702,8 +783,9 @@ function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefi
       });
     }
   }
+  if (!bridges.length) for (const s of samples) s.z = s.ground;
   const z = (i: number) => samples[((i % n) + n) % n].z;
-  if (!samples.some((s) => s.z !== 0)) return bridges;
+  if (!samples.some((s) => s.z !== 0)) return { bridges, crossroads };
   // The road's vertical curve over ~80 m: real dips and crests, not the small bumps of the
   // terrain data (at 300 km/h those made the car's grip pulse up and down).
   const raw = samples.map((_, i) => (z(i + 15) - 2 * z(i) + z(i - 15)) / (15 * SAMPLE_SPACING) ** 2);
@@ -712,7 +794,31 @@ function applyElevation(samples: TrackSample[], elevation: ElevationDef | undefi
     s.grade = (z(i + 3) - z(i - 3)) / (6 * SAMPLE_SPACING);
     s.vcurv = vcurv[i];
   });
-  return bridges;
+  return { bridges, crossroads };
+}
+
+/**
+ * Both roads of a crossroads meet at one height: each is laid flat over the crossing (at the
+ * average of the two) and eased back into the land either side. The one drawn on top (b) sits
+ * a few centimetres higher, so the two road surfaces never fight in 3D.
+ */
+function flattenCrossroads(samples: TrackSample[], crossroads: Crossroads[]): void {
+  const n = samples.length;
+  for (const c of crossroads) {
+    const target = (samples[c.a].ground + samples[c.b].ground) / 2;
+    const apart = Math.min(Math.abs(c.a - c.b), n - Math.abs(c.a - c.b)) * SAMPLE_SPACING;
+    const ease = Math.max(20, Math.min(CROSSROADS_EASE, apart / 2 - CROSSROADS_FLAT));
+    for (const [i, lift] of [[c.a, 0], [c.b, CROSSROADS_LIFT]]) {
+      const reach = Math.ceil((CROSSROADS_FLAT + ease) / SAMPLE_SPACING);
+      for (let k = -reach; k <= reach; k++) {
+        const d = Math.abs(k) * SAMPLE_SPACING;
+        const t = d <= CROSSROADS_FLAT ? 1 : Math.max(0, 1 - (d - CROSSROADS_FLAT) / ease);
+        const w = t * t * (3 - 2 * t);
+        const s = samples[(((i + k) % n) + n) % n];
+        s.ground = s.ground * (1 - w) + (target + lift) * w;
+      }
+    }
+  }
 }
 
 /**

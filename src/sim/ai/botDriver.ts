@@ -11,6 +11,16 @@ import { DRY_COMPOUNDS, tyreLife, type Compound } from '../tyres';
 import { IDLE_INPUT, raceProgress, type PlayerInput, type RaceWorld, type Racer } from '../world';
 import { racingLine, speedProfile, type RacingLine } from './racingLine';
 
+/** Metres between track samples. */
+const SAMPLE_M = 2;
+/** Crossroads: how far ahead bots look for crossing traffic (m), how close in time counts as a clash (s). */
+const GIVE_WAY_LOOK = 160;
+const GIVE_WAY_GAP = 1.4;
+/** Half the crossing plus a car length (m): stop this far short of its middle, and a car is in it this far past. */
+const CROSSROADS_CLEAR = 17;
+/** Braking used to stop short of a crossroads (m/s^2, gentle). */
+const GIVE_WAY_BRAKING = 9;
+
 export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export const DIFFICULTIES: Difficulty[] = ['easy', 'medium', 'hard'];
@@ -261,6 +271,7 @@ export class BotDriver {
         maxLateral = traffic.maxLateral;
       }
       speedCap = Math.min(speedCap, traffic.speedCap);
+      if (!pitting) speedCap = Math.min(speedCap, this.giveWay(world, me, q.index, speed));
     }
     // Behind the safety car: queue up behind it, never past it.
     const sc = ctx.phase === 'race' ? ctx.safetyCar : null;
@@ -338,6 +349,47 @@ export class BotDriver {
     const useItem = want && !this.usedLast;
     this.usedLast = useItem;
     return { ...base, throttle, brake, steer, drs: !this.handbrake, ers: useErs, useItem };
+  }
+
+  /**
+   * At a crossroads, give way to a car on the other road that gets there first: slow down to
+   * arrive a second after it (or stop short of the crossing if it's already in it).
+   */
+  private giveWay(world: RaceWorld, me: Racer, index: number, speed: number): number {
+    const track = this.track;
+    if (!track.crossroads.length) return Infinity;
+    const n = track.samples.length;
+    const ahead = (from: number, to: number) => ((((to - from) % n) + n) % n) * SAMPLE_M;
+    let cap = Infinity;
+    for (const c of track.crossroads) {
+      // Which of its two roads we're coming up to (nearest ahead), and the other one.
+      const [mine, other] = ahead(index, c.a) <= ahead(index, c.b) ? [c.a, c.b] : [c.b, c.a];
+      const dMe = ahead(index, mine);
+      if (dMe > GIVE_WAY_LOOK || dMe < 2) continue;
+      const etaMe = dMe / Math.max(speed, 5);
+      for (const r of world.racers) {
+        if (r === me || r.frozen || r.pit.phase !== 'out' || r.car.retired || r.items.ghost > 0) continue;
+        const i = r.car.trackIndex;
+        if (i === null) continue;
+        const dTo = ahead(i, other);
+        // On our road (coming up to our side of it first), or long gone: not crossing traffic.
+        if (ahead(i, mine) < dTo) continue;
+        // Already past the middle of it: still in it for a few metres.
+        const past = n * SAMPLE_M - dTo;
+        const inIt = past < CROSSROADS_CLEAR;
+        if (!inIt && dTo > GIVE_WAY_LOOK) continue;
+        const v = r.car.speed;
+        if (inIt && v < 3) continue; // stopped in it (crashed): physics sorts it out
+        const etaOther = inIt ? 0 : dTo / Math.max(v, 5);
+        if (etaMe - etaOther > GIVE_WAY_GAP || etaOther - etaMe > GIVE_WAY_GAP) continue;
+        // Who's there first goes first (a tie: the lower id).
+        if (etaOther > etaMe + 0.05 || (Math.abs(etaOther - etaMe) <= 0.05 && r.id > me.id)) continue;
+        const stop = Math.sqrt(2 * GIVE_WAY_BRAKING * Math.max(0, dMe - CROSSROADS_CLEAR));
+        const clearOut = inIt ? 0 : (etaOther + (CROSSROADS_CLEAR * 2) / Math.max(v, 5));
+        cap = Math.min(cap, Math.max(stop, clearOut > 0 ? dMe / (clearOut + 0.6) : 0));
+      }
+    }
+    return cap;
   }
 
   /**

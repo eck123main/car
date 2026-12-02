@@ -49,6 +49,8 @@ export interface SketchResult {
   length: number;
   /** What stops it being a track (shown where it is; the player redraws). */
   problems: SketchProblem[];
+  /** Crossings that are crossroads (both roads at the same height) instead of bridges: where they are (m). */
+  crossroads: Pt[];
 }
 
 const wrap = (i: number, n: number) => ((i % n) + n) % n;
@@ -368,16 +370,36 @@ function shapeLoop(loop: Pt[], L: number, separateRounds = 80): Pt[] {
 }
 
 /** What stops a shaped loop being a track, and its control points. */
-function assess(p: Pt[]): SketchResult {
+function assess(p: Pt[], level: Pt[] = []): SketchResult {
   const cross = crossings(p);
+  // Crossroads only where there still is a crossing (the shape may have moved since).
+  const crossroads = level.filter(([x, y]) => cross.some((c) => Math.hypot(c.x - x, c.y - y) < 30));
   const minSin = Math.sin((SKETCH.minCrossAngle * Math.PI) / 180);
   const problems: SketchProblem[] = [
     ...cross.filter((c) => c.sin < minSin).map((c) => ({ kind: 'shallow' as const, x: c.x, y: c.y })),
     ...dedupe(closePairs(p, SKETCH.minGap * 0.9, nearCrossing(cross, p.length, SKETCH.minGap * 0.9)).map(([i, j]) => [(p[i][0] + p[j][0]) / 2, (p[i][1] + p[j][1]) / 2] as Pt)).map(([x, y]) => ({ kind: 'close' as const, x, y })),
   ];
   const points = resampleLoop(p, Math.round(perimeter(p) / CONTROL_STEP));
-  if (cross.length && !problems.length) problems.push(...bridgeProblems(points));
-  return { points, length: perimeter(points), problems };
+  if (cross.length && !problems.length) problems.push(...bridgeProblems(points, crossroads));
+  return { points, length: perimeter(points), problems, crossroads };
+}
+
+/** Where a circuit's centreline crosses itself (control points or finer), for the player to pick bridge or crossroads. */
+export function crossingsOf(points: Pt[]): Pt[] {
+  return dedupe(crossings(points).map((c) => [c.x, c.y] as Pt));
+}
+
+/**
+ * The same circuit with these crossings as crossroads (the rest bridges): checked again, with a
+ * new start line if the old one no longer works. Its shape doesn't change.
+ */
+export function withCrossroads(f: FixedSketch, level: Pt[]): FixedSketch {
+  const old = f.result;
+  const others = old.problems.filter((q) => q.kind !== 'bridge');
+  const problems = others.length ? others : bridgeProblems(old.points, level);
+  const result: SketchResult = { ...old, problems, crossroads: level };
+  const start = problems.length ? null : startFor(old.points, level);
+  return start ? { ...f, ok: true, result, startIdx: start.idx, pit: start.pit } : { ...f, ok: false, result, pit: undefined };
 }
 
 /**
@@ -388,7 +410,7 @@ export function sketchToCircuit(stroke: Pt[], length: number = SKETCH.defaultLen
   const base = prepare(stroke);
   if (!base) {
     const c = stroke[0] ?? [0, 0];
-    return { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }] };
+    return { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }], crossroads: [] };
   }
   return assess(shapeLoop(base, clampLength(length)));
 }
@@ -425,7 +447,7 @@ export function* fixSketchSteps(stroke: Pt[], length: number = SKETCH.defaultLen
   const base = prepare(stroke);
   if (!base) {
     const c = stroke[0] ?? [0, 0];
-    return { ok: false, result: { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }] }, startIdx: 0, fixes: [] };
+    return { ok: false, result: { points: [], length: 0, problems: [{ kind: 'short', x: c[0], y: c[1] }], crossroads: [] }, startIdx: 0, fixes: [] };
   }
   let L = clampLength(length);
   let p = shapeLoop(base, L);
@@ -434,11 +456,14 @@ export function* fixSketchSteps(stroke: Pt[], length: number = SKETCH.defaultLen
   let bestScore = Infinity;
   /** Where crossings were squared already: one that keeps coming back flat is swapped instead. */
   const squared: Pt[] = [];
+  /** Crossings made into crossroads (where a bridge couldn't go). */
+  let level: Pt[] = [];
   let pushedHard = false;
   for (let attempt = 0; attempt < 12; attempt++) {
     if (attempt) yield attempt;
-    const r = assess(p);
-    const start = r.problems.length ? null : startFor(r.points);
+    const r = assess(p, level);
+    level = r.crossroads;
+    const start = r.problems.length ? null : startFor(r.points, level);
     if (start) return { ok: true, result: r, startIdx: start.idx, pit: start.pit, fixes: [...fixes] };
     const score = r.problems.length || 0.5;
     if (score < bestScore) {
@@ -483,7 +508,12 @@ export function* fixSketchSteps(stroke: Pt[], length: number = SKETCH.defaultLen
       }
       if (!swapped) p = shapeLoop(p, L);
     } else if (kinds('bridge').length) {
-      if (!lengthen('the lap is longer, so the bridges have room for their ramps')) {
+      // A bridge that can't go there becomes a crossroads: the roads meet at the same height.
+      const c = near(kinds('bridge')[0]);
+      if (c && !level.some(([x, y]) => Math.hypot(c.x - x, c.y - y) < 30) && c.sin > Math.sin((45 * Math.PI) / 180)) {
+        level = [...level, [c.x, c.y]];
+        fixes.add("a crossing that couldn't be bridged became a crossroads");
+      } else if (!lengthen('the lap is longer, so the bridges have room for their ramps')) {
         const c = near(kinds('bridge')[0]);
         if (!c) break;
         swap(c);
@@ -589,24 +619,25 @@ export interface StartSpot {
  * lane, and the grid and pits off any bridge (null if there is no such spot). Where every
  * straight runs under or over a bridge, the pit lane takes just the clear part of one.
  */
-export function startFor(points: Pt[]): StartSpot | null {
+export function startFor(points: Pt[], crossroads: Pt[] = []): StartSpot | null {
   // A pit lane needs 150 m of straight at least; building a Track takes ~50 ms, so only try likely ones.
   for (const { start: idx, length } of straightRuns(points).slice(0, 3)) {
     if (length < 130) break;
-    const t = new Track({ name: '', width: SKETCH.width, points: startAt(points, idx), bridges: drawnBridges(points.length, idx, false) });
+    const t = new Track({ name: '', width: SKETCH.width, points: startAt(points, idx), bridges: drawnBridges(points.length, idx, false), crossroads });
     if (t.pit && !startOnBridge(t)) return { idx };
   }
-  return clearStretchStart(points);
+  return clearStretchStart(points, crossroads);
 }
 
 /** The pit lane on the longest stretch that is straight, on the ground, clear of bridges and with room beside it. */
-function clearStretchStart(points: Pt[]): StartSpot | null {
-  const t = new Track({ name: '', width: SKETCH.width, points, bridges: { from: 0 } });
+function clearStretchStart(points: Pt[], crossroads: Pt[]): StartSpot | null {
+  const t = new Track({ name: '', width: SKETCH.width, points, bridges: { from: 0 }, crossroads });
   const ss = t.samples;
   const n = ss.length;
   const spacing = t.length / n;
   const under = new Set<number>();
   for (const br of t.bridges) for (let k = -30; k <= 30; k++) under.add(wrap(br.lower + k, n));
+  for (const c of t.crossroads) for (let k = -45; k <= 45; k++) for (const i of [c.a, c.b]) under.add(wrap(i + k, n));
   const need = (q: (typeof ss)[number]) => q.halfWidth + PIT_LANE_INNER + PIT_LANE_WIDTH + 1;
   const runs: { from: number; len: number; side: 1 | -1 }[] = [];
   for (const side of [1, -1] as const) {
@@ -641,7 +672,7 @@ function clearStretchStart(points: Pt[]): StartSpot | null {
         from: Math.round((run.from + margin) * spacing - at),
         to: Math.round((run.from + run.len - margin) * spacing - at),
       };
-      const track = new Track({ name: '', width: SKETCH.width, points: startAt(points, idx), bridges: drawnBridges(points.length, idx, false), pit });
+      const track = new Track({ name: '', width: SKETCH.width, points: startAt(points, idx), bridges: drawnBridges(points.length, idx, false), pit, crossroads });
       if (track.pit && !startOnBridge(track)) return { idx, pit };
     }
   }
@@ -700,11 +731,15 @@ const MAX_RAMP = 0.1;
  * Every crossing must get a bridge that clears the road underneath, on ramps a car can drive:
  * crossings too close together along a stretch, or a loop too tight to climb out of, can't.
  */
-function bridgeProblems(points: Pt[]): SketchProblem[] {
-  const track = new Track({ name: '', width: SKETCH.width, points, bridges: { from: 0 } });
+function bridgeProblems(points: Pt[], crossroads: Pt[] = []): SketchProblem[] {
+  const track = new Track({ name: '', width: SKETCH.width, points, bridges: { from: 0 }, crossroads });
   const ss = track.samples;
   const n = ss.length;
   const bad: Pt[] = [];
+  // A crossroads must be on the ground: not on a bridge's ramp (both roads at one height).
+  for (const c of track.crossroads) {
+    if ([c.a, c.b].some((i) => ss[i].z - ss[i].ground > 0.3)) bad.push([c.x, c.y]);
+  }
   for (const b of track.bridges) {
     const lower = ss[b.lower];
     let steep = false;
@@ -772,7 +807,7 @@ export function drawnBridges(count: number, startIdx: number, reverse: boolean):
 
 /** The grid, the line and the pit lane must be on the ground, clear of bridges and the roads under them. */
 export function startOnBridge(track: Track): boolean {
-  if (!track.bridges.length) return false;
+  if (!track.bridges.length && !track.crossroads.length) return false;
   const L = track.length;
   const ss = track.samples;
   const near = (s: number) => {
@@ -780,6 +815,10 @@ export function startOnBridge(track: Track): boolean {
     const pit = track.pit;
     return pit !== null && track.inRange(s, pit.entry - 20, pit.exit + 20);
   };
+  // Crossroads too: nobody wants the grid or the pit exit across one.
+  for (const c of track.crossroads) {
+    for (let k = -45; k <= 45; k++) for (const i of [c.a, c.b]) if (near(ss[(((i + k) % ss.length) + ss.length) % ss.length].s)) return true;
+  }
   for (const b of track.bridges) {
     for (let k = -20; k <= 20; k++) if (near(ss[(((b.lower + k) % ss.length) + ss.length) % ss.length].s)) return true;
   }
@@ -864,6 +903,8 @@ export interface DrawnOptions {
   points: Pt[];
   /** Which stretch goes over where it crosses itself (drawnBridges). */
   bridges?: { from: number; reverse?: boolean };
+  /** Crossings that are crossroads instead of bridges (where they are, m). */
+  crossroads?: Pt[];
   pit?: PitDef;
   drsZones?: DrsZone[];
   hills: Hills;
@@ -873,7 +914,7 @@ export interface DrawnOptions {
 
 /** The track file for a drawn circuit (heights fitted to its real length). */
 export function drawnTrackDef(o: DrawnOptions): TrackDef {
-  const base: TrackDef = { name: o.name, width: SKETCH.width, points: o.points, pit: o.pit, drsZones: o.drsZones, ...(o.bridges ? { bridges: o.bridges } : {}) };
+  const base: TrackDef = { name: o.name, width: SKETCH.width, points: o.points, pit: o.pit, drsZones: o.drsZones, ...(o.bridges ? { bridges: o.bridges } : {}), ...(o.crossroads?.length ? { crossroads: o.crossroads.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as [number, number]) } : {}) };
   const length = new Track(base).length;
   const scenery = SETTINGS.find((s) => s.id === o.setting)?.scenery ?? SETTINGS[0].scenery;
   return { ...base, scenery: { ...scenery }, elevation: makeElevation(length, o.hills, o.seed) };

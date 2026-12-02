@@ -5,7 +5,9 @@ import type { PlayerInput } from '../sim/world';
 import { CAR_CLASSES } from '../sim/carClass';
 import { TimeTrial } from '../sim/timeTrial';
 import { onOtherStretches } from '../sim/collisions';
-import { SKETCH, bestStart, drawnBridges, drawnTrackDef, drsProblem, fixSketch, randomSketch, sketchToCircuit, startAt, startCandidates, startOnBridge, type FixedSketch, type Pt } from './sketch';
+import { SKETCH, bestStart, crossingsOf, drawnBridges, drawnTrackDef, drsProblem, fixSketch, randomSketch, sketchToCircuit, startAt, startCandidates, startFor, startOnBridge, withCrossroads, type FixedSketch, type Pt } from './sketch';
+import { parseTrackDef } from './io';
+import { resolveCollisions } from '../sim/collisions';
 import { BRIDGE_HEIGHT, Track } from './track';
 
 /** A shaky hand going round a polygon (pixels, y down), a point every ~3 px. */
@@ -326,4 +328,116 @@ describe('fixing drawings that do not work as drawn', () => {
     expect(session.standings().filter((q) => q.status === 'dnf')).toHaveLength(0);
     expect(session.world.racers.every((r) => r.pit.stops >= 1)).toBe(true);
   }, 120_000);
+});
+
+/** The infinity sign with its crossing as a crossroads (gentle hills, so both roads must be levelled). */
+function crossroadsEight(): Track {
+  const r = sketchToCircuit(EIGHT, 2600);
+  const level = crossingsOf(r.points);
+  const st = startFor(r.points, level)!;
+  return new Track(drawnTrackDef({ name: 'X', points: startAt(r.points, st.idx), bridges: drawnBridges(r.points.length, st.idx, false), crossroads: level, pit: st.pit, hills: 'hilly', setting: 'country', seed: 5 }));
+}
+
+describe('crossroads (a crossing at the same height)', () => {
+  it('both roads meet at one height, flat across it, with no bridge', () => {
+    const track = crossroadsEight();
+    expect(track.bridges).toHaveLength(0);
+    expect(track.crossroads).toHaveLength(1);
+    const c = track.crossroads[0];
+    const ss = track.samples;
+    expect(Math.abs(ss[c.a].z - ss[c.b].z)).toBeLessThan(0.1);
+    expect(ss[c.a].deck || ss[c.b].deck).toBe(false);
+    // Flat through it, and the hills either side still drivable.
+    for (const i of [c.a, c.b]) for (let k = -8; k <= 8; k++) expect(Math.abs(ss[(i + k + ss.length) % ss.length].grade)).toBeLessThan(0.01);
+    expect(Math.max(...ss.map((q) => Math.abs(q.grade)))).toBeLessThan(0.12);
+    // Edges, kerbs and walls stop short of the other road there.
+    expect(Math.min(ss[c.a].clearL, ss[c.a].clearR)).toBeLessThan(ss[c.a].wallR);
+    expect(track.atCrossroads(c.a, c.b)).toBe(true);
+    expect(track.atCrossroads(c.a, (c.b + 200) % ss.length)).toBe(false);
+    // The start and the pits stay away from it.
+    expect(startOnBridge(track)).toBe(false);
+  });
+
+  it('is kept in the track file (saved, and sent to friends online)', () => {
+    const r = sketchToCircuit(EIGHT, 2600);
+    const def = drawnTrackDef({ name: 'X', points: r.points, crossroads: crossingsOf(r.points), hills: 'flat', setting: 'country', seed: 1 });
+    const back = parseTrackDef(JSON.parse(JSON.stringify(def)));
+    expect(back.crossroads).toEqual(def.crossroads);
+    expect(new Track(back).crossroads).toHaveLength(1);
+  });
+
+  it('cars on the two roads hit each other there (over a bridge they never touch)', () => {
+    for (const level of [true, false]) {
+      const r = sketchToCircuit(EIGHT, 2600);
+      const st = startFor(r.points, level ? crossingsOf(r.points) : [])!;
+      const track = new Track(drawnTrackDef({ name: 'x', points: startAt(r.points, st.idx), bridges: drawnBridges(r.points.length, st.idx, false), crossroads: level ? crossingsOf(r.points) : [], pit: st.pit, hills: 'flat', setting: 'country', seed: 1 }));
+      const where = level ? [track.crossroads[0].a, track.crossroads[0].b] : [track.bridges[0].lower, track.bridges[0].upper];
+      const world = new Session(track, { ...DEFAULT_SETTINGS, trackId: 'drawn-x', laps: 3, qualifying: false }, [{ id: 'a', name: 'a', color: 'red' }, { id: 'b', name: 'b', color: 'blue' }]).world;
+      world.racers.forEach((rc, k) => {
+        const q = track.samples[where[k]];
+        Object.assign(rc.car, { x: q.x, y: q.y, heading: Math.atan2(q.ty, q.tx), vx: q.tx * 20, vy: q.ty * 20, trackIndex: where[k] });
+        rc.frozen = false;
+      });
+      const [a, b] = world.racers.map((rc) => rc.car);
+      const before = Math.hypot(a.x - b.x, a.y - b.y);
+      resolveCollisions(track, world.racers, 10, new Map());
+      const after = Math.hypot(a.x - b.x, a.y - b.y);
+      if (level) expect(after).toBeGreaterThan(before + 0.5);
+      else expect(after).toBeCloseTo(before, 6);
+    }
+  });
+
+  it('bots give way to a car on the other road that gets there first', () => {
+    const track = crossroadsEight();
+    const c = track.crossroads[0];
+    const n = track.samples.length;
+    const session = new Session(track, { ...DEFAULT_SETTINGS, trackId: 'drawn-x', laps: 3, qualifying: false }, [{ id: 'a', name: 'a', color: 'red' }, { id: 'b', name: 'b', color: 'blue' }]);
+    const world = session.world;
+    world.options.collisions = true;
+    const bots = ['a', 'b'].map((id) => new BotDriver(track, id, 'hard', CAR_CLASSES.f1.params));
+    // Both 80 m from the middle of it at the same speed: they would arrive together.
+    world.racers.forEach((rc, k) => {
+      const i = ((k ? c.b : c.a) - 40 + n) % n;
+      const q = track.samples[i];
+      Object.assign(rc.car, { x: q.x, y: q.y, heading: Math.atan2(q.ty, q.tx), vx: q.tx * 40, vy: q.ty * 40, trackIndex: i });
+      rc.frozen = false;
+    });
+    let closest = Infinity;
+    const dt = 1 / 120;
+    for (let t = 0; t < 5; t += dt) {
+      const inputs = new Map<string, PlayerInput>();
+      for (const b of bots) inputs.set(b.id, b.drive(world, { phase: 'race', raceStart: -100, laps: 3, mandatoryStop: false }, dt));
+      world.step(dt, inputs);
+      const [a, b] = world.racers.map((rc) => rc.car);
+      closest = Math.min(closest, Math.hypot(a.x - b.x, a.y - b.y));
+    }
+    expect(closest).toBeGreaterThan(6);
+    expect(world.racers.every((rc) => !rc.car.retired)).toBe(true);
+  });
+
+  it('bots race a weekend through a crossroads: everyone finishes', () => {
+    const track = crossroadsEight();
+    const grid: Difficulty[] = ['hard', 'medium', 'easy', 'hard', 'medium', 'easy'];
+    const players = grid.map((d, i) => ({ id: `b${i}`, name: `${d} ${i}`, color: 'red' }));
+    const session = new Session(track, { ...DEFAULT_SETTINGS, trackId: 'drawn-x', laps: 4, qualifying: false }, players);
+    const bots = grid.map((d, i) => new BotDriver(track, `b${i}`, d, CAR_CLASSES.f1.params));
+    const dt = 1 / 120;
+    for (let t = 0; t < 900 && session.phase !== 'finished'; t += dt) {
+      const ctx = { phase: session.phase, raceStart: session.raceStart, laps: 4, mandatoryStop: false };
+      const inputs = new Map<string, PlayerInput>();
+      for (const b of bots) inputs.set(b.id, b.drive(session.world, ctx, dt));
+      session.step(dt, inputs);
+    }
+    expect(session.phase).toBe('finished');
+    expect(session.standings().filter((q) => q.status === 'dnf')).toHaveLength(0);
+  }, 120_000);
+
+  it('the player can switch a crossing between bridge and crossroads', () => {
+    const f = fixSketch(EIGHT, 2600);
+    expect(f.ok).toBe(true);
+    const level = withCrossroads(f, crossingsOf(f.result.points));
+    expect(level.ok).toBe(true);
+    expect(level.result.crossroads).toHaveLength(1);
+    expect(withCrossroads(level, []).result.crossroads).toHaveLength(0);
+  });
 });
