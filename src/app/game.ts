@@ -18,7 +18,7 @@ import { TrackProps } from '../render/trackProps';
 import { drawProps } from '../render/props';
 import { drawCarEffects, drawDrops, drawItemBoxes, drawItemSlot, drawRockets, drawSmoke, drawTether, rainbowColor } from '../render/items';
 import { ITEM_INFO, SMOKE_RADIUS } from '../sim/items';
-import { drawBigDelta, drawHud, drawRacerStatus, drawTiming, drawToasts, Minimap, type Toast } from '../render/hud';
+import { drawBigDelta, drawHud, drawRacerStatus, drawTiming, drawToasts, formatLapTime, Minimap, type Toast } from '../render/hud';
 import { eventToast, radioLine, wheelNote } from '../render/messages';
 import { adviceFor, boxCalled, drawPitBoxes, drawPitStatus } from '../render/pit';
 import { drawPitOver, drawPitUnder } from '../render/pitCrew';
@@ -45,6 +45,8 @@ import { COMPOUNDS } from '../sim/tyres';
 import { cycle, isSpectating, watchable } from './spectate';
 import type { ItemView } from '../sim/items';
 import { RaceWorld, type PlayerInput, type Racer } from '../sim/world';
+import { GhostRecorder, ghostPose, type Ghost } from '../sim/ghost';
+import { GHOST_COLOR, drawNotice } from '../render/timeTrialHud';
 import type { Track } from '../track/track';
 
 /** The camera jumps to the car when it is further behind than this (m). */
@@ -127,6 +129,12 @@ export class PracticeDriver implements GameDriver {
   private recovering: number | null = null;
   private readonly w: RaceWorld;
   private events: SessionEvent[] = [];
+  /** Your best lap this session, replayed as a see-through car to chase (G hides it). */
+  private best: Ghost | null = null;
+  private readonly recorder = new GhostRecorder();
+  private lapStart: number | null = null;
+  private showGhost = true;
+  private notice: { text: string; until: number } | null = null;
 
   constructor(
     private readonly track: Track,
@@ -162,8 +170,47 @@ export class PracticeDriver implements GameDriver {
       me.frozen = false;
       this.reset();
     }
-    this.events.push(...this.w.step(dt, new Map([[this.meId, input]])));
+    const events = this.w.step(dt, new Map([[this.meId, input]]));
+    this.events.push(...events);
+    this.recordGhost(events);
   }
+
+  /** Record every lap; a new best becomes the ghost. */
+  private recordGhost(events: ReturnType<RaceWorld['step']>): void {
+    const me = this.w.racer(this.meId)!;
+    for (const e of events) {
+      if (e.kind !== 'lap' || e.racerId !== this.meId || !e.lap.valid || this.lapStart === null) continue;
+      if (!this.best || e.lap.time < this.best.time) {
+        this.best = this.recorder.finish(this.track.name, 'Best', e.lap.time);
+        if (this.showGhost) this.notice = { text: `GHOST: BEST ${formatLapTime(e.lap.time)}`, until: this.w.time + 2.5 };
+      }
+    }
+    const timer = me.timer;
+    if (timer.lapStart !== this.lapStart) {
+      this.lapStart = timer.lapStart;
+      this.recorder.start();
+    }
+    if (timer.lapStart !== null) this.recorder.add(this.w.time - timer.lapStart, me.car);
+  }
+
+  ghostCars(): GhostCar[] {
+    const me = this.w.racer(this.meId)!;
+    const t = me.timer.currentTime(this.w.time);
+    if (!this.best || !this.showGhost || t === null) return [];
+    const p = ghostPose(this.best, t);
+    return p ? [{ ...p, color: GHOST_COLOR, label: `Best ${formatLapTime(this.best.time)}` }] : [];
+  }
+
+  handleKeys(keyboard: Keyboard): void {
+    if (!keyboard.wasPressed('KeyG')) return;
+    this.showGhost = !this.showGhost;
+    this.notice = { text: this.showGhost ? (this.best ? `GHOST: BEST ${formatLapTime(this.best.time)}` : 'GHOST: ON (after your first lap)') : 'GHOST: OFF', until: this.w.time + 2 };
+  }
+
+  drawOverlay(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    if (this.notice && this.notice.until > this.w.time) drawNotice(ctx, this.notice.text, GHOST_COLOR, width, height);
+  }
+
   recoverAt() {
     return this.recovering;
   }

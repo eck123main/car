@@ -723,6 +723,7 @@ No handbrake: F1 cars don't have one, and drifting comes from overdriving the gr
 | Switch driver | **← / →** (or A / D) | Spectating only: after your qualifying lap, once you've finished, or when you joined late |
 | Use item (party mode) | **E** | Fires on the press |
 | Ideal racing line | **L** | Green throttle, yellow hold the corner, red brake (also in Settings) |
+| Ghost | **G** | Practice (and drawn tracks): your best lap this session as a cyan see-through car, from the second lap (`PracticeDriver`); time trial: cycles the ghosts |
 | First-person view | **V** | A test (also the button bottom right); then **C** cycles the 8 cameras, **M** mirror on/off, hold **Q** to look behind |
 | Reset to track | **R** | 5 s wait, no penalty. Qualifying: back to pit exit |
 | Menu | **Esc** | No real pause online; just opens the menu |
